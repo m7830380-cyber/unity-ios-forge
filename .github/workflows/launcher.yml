@@ -113,7 +113,8 @@ jobs:
           dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b/convert" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           cp "$RUNNER_TEMP/b/shim/ForgeShim.dll" "$RUNNER_TEMP/b/mod/ForgeTouch.dll" "$OUT/"
           cp "$RUNNER_TEMP"/b/convert/ForgeConvert.dll "$RUNNER_TEMP"/b/convert/Mono.Cecil.dll "$RUNNER_TEMP"/b/convert/AssetsTools.NET.dll "$OUT/"
-          curl -fsSL --retry 3 -o "$OUT/classdata.tpk" "https://raw.githubusercontent.com/nesrak1/UABEA/057e2f6ae67ebc94a38faca9f946f8577162fa99/ReleaseFiles/classdata.tpk"
+          # AssetRipper type trees (through Unity 6000.x), converted to tpk v1 for AssetsTools.NET 3.0 by ci/tpk2to1.py
+          cp launcher/convert/data/classdata.tpk "$OUT/classdata.tpk"
           ls "$OUT"
           echo "FORGE_MANAGED=$OUT" >> "$GITHUB_ENV"
 

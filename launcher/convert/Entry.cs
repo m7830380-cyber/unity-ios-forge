@@ -52,7 +52,7 @@ namespace Forge.Convert
         // ------------------------------------------------------------------ paths of the launcher's own files
         sealed class Launcher
         {
-            public string Bundle, Runtime, Forge, Data, Tpk, Shim, Games, Docs;
+            public string Bundle, Runtime, Forge, Data, Tpk, Shim, Games, Docs, DefaultResources, PlayerUnity;
             public Launcher(Dictionary<string, string> o)
             {
                 Bundle = o["bundle"];
@@ -60,7 +60,17 @@ namespace Forge.Convert
                 Forge = Path.Combine(Bundle, "MonoRuntime", "Forge");
                 Data = Path.Combine(Bundle, "Data");
                 Tpk = Path.Combine(Forge, "classdata.tpk");
+                // the separately updated converter ships a newer class database next to itself
+                foreach (var dir in new[] { Path.GetDirectoryName(typeof(Entry).Assembly.Location), Environment.GetEnvironmentVariable("FORGE_CONVERT_DIR") })
+                    if (!string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "classdata.tpk"))) { Tpk = Path.Combine(dir, "classdata.tpk"); break; }
+                // the player's built-in resources: Data/ (2020) or Data/Resources/ (2021+)
+                DefaultResources = Path.Combine(Data, "unity default resources");
+                if (!File.Exists(DefaultResources)) DefaultResources = Path.Combine(Data, "Resources", "unity default resources");
                 Shim = Path.Combine(Forge, "ForgeShim.dll");
+                // the player's exact version: its own globalgamemanagers (default resources keep the stamp of the
+                // release they were last regenerated in, e.g. 6000.2.0b3 inside 6000.2.15f1)
+                string ggm = Path.Combine(Data, "globalgamemanagers");
+                PlayerUnity = (File.Exists(ggm) ? UnityVersionOf(ggm) : null) ?? UnityVersionOf(DefaultResources);
                 Games = o["games"];
                 o.TryGetValue("docs", out Docs);
             }
@@ -146,8 +156,8 @@ namespace Forge.Convert
                 g.Era = EraFor(g.Unity);
                 g.Id = Sanitize(g.Product);
                 Native.Log($"game '{g.Product}', Unity {g.Unity} (era {g.Era ?? "?"}), recipes: {Recipes.Names(g)}");
-                if (g.Era != "u2020")
-                    throw new UserError($"{g.Product} uses Unity {g.Unity}. The engine for it is installed, but the converter only handles Unity 2019.4 - 2020.3 game data so far (shaders changed in {(g.Era == "u2022" ? "2021/2022" : g.Era == "u6000" ? "Unity 6" : "this version")}). That converter is being built; it updates by itself, no reinstall needed.");
+                if (g.Era == null)
+                    throw new UserError($"{g.Product} uses Unity {g.Unity ?? "(unknown)"}: only games from Unity 2019.4 on can be converted.");
 
                 Shader2020.SetupCrashGuard(L.Games);
                 string gameDir = Path.Combine(L.Games, g.Id);
@@ -172,8 +182,8 @@ namespace Forge.Convert
                 warnings += PatchAssemblies(L, g, outData, report, 0.02f, 0.10f);
 
                 // 2. player data
-                var conv = new DataConvert(L.Tpk, UnityVersionOf(Path.Combine(L.Data, "unity default resources")), new Shader2020());
-                conv.MeasureReference(Path.Combine(L.Data, "unity default resources"));
+                var conv = new DataConvert(L.Tpk, L.PlayerUnity, new Shader2020());
+                conv.MeasureReference(L.DefaultResources);
                 var files = DataConvert.PlayerFiles(data);
                 long totalBytes = files.Sum(f => Size(Path.Combine(data, f)) + Size(Path.Combine(data, f) + ".resS")), doneBytes = 0;
                 foreach (var f in files)
@@ -258,8 +268,8 @@ namespace Forge.Convert
         {
             o["games"] = Path.GetDirectoryName(dst);
             var L = new Launcher(o);
-            var conv = new DataConvert(L.Tpk, UnityVersionOf(Path.Combine(L.Data, "unity default resources")), new Shader2020());
-            conv.MeasureReference(Path.Combine(L.Data, "unity default resources"));
+            var conv = new DataConvert(L.Tpk, L.PlayerUnity, new Shader2020());
+            conv.MeasureReference(L.DefaultResources);
             conv.ConvertFile(src, dst, (m, f) => Native.Log(m));
             foreach (var r in conv.Report.Take(50)) Native.Log("  " + r);
             Native.Log($"shaders {conv.ShaderCount} ({conv.ShaderFailures} with failures), textures {conv.TextureCount}, problems {conv.Problems}");
@@ -278,8 +288,13 @@ namespace Forge.Convert
         // unity default resources & co. come from the launcher's own (iOS) build
         static void InstallPlayerFiles(Launcher L, string outData)
         {
-            foreach (var f in new[] { "unity default resources", "boot.config" })
-                if (File.Exists(Path.Combine(L.Data, f))) File.Copy(Path.Combine(L.Data, f), Path.Combine(outData, f), true);
+            // same place as in the player build: Data/ (2020) or Data/Resources/ (2021+)
+            foreach (var f in new[] { "unity default resources", "Resources/unity default resources", "boot.config" })
+                if (File.Exists(Path.Combine(L.Data, f)))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(outData, f)));
+                    File.Copy(Path.Combine(L.Data, f), Path.Combine(outData, f), true);
+                }
             string subs = Path.Combine(L.Data, "UnitySubsystems");
             if (Directory.Exists(subs)) CopyDir(subs, Path.Combine(outData, "UnitySubsystems"));
             foreach (var f in new[] { "ForgeShim.dll", "ForgeTouch.dll" })

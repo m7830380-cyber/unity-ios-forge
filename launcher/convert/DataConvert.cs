@@ -112,7 +112,7 @@ namespace Forge.Convert
                     progress?.Invoke($"{name}: shader {si}/{shaderInfos.Count}", -1);
                     Shader2020.Stats st;
                     try { st = shaders.Convert(bf); }
-                    catch (Exception e) { Problems++; Note($"shader {sname}: {e.GetType().Name}: {e.Message}"); continue; }
+                    catch (Exception e) { Problems++; Note($"shader {sname}: {e.GetType().Name}: {e.Message}"); if (Environment.GetEnvironmentVariable("FORGE_TRACE") != null) Console.Error.WriteLine(e.StackTrace); continue; }
                     if (st == null) continue;
                     Commit(info, bf);
                     ShaderCount++;

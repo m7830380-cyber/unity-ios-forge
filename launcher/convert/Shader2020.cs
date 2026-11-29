@@ -14,7 +14,7 @@ namespace Forge.Convert
     /// points (m_BlobIndex) into the decompressed blob of its API and carries its parameters both in the typetree and
     /// at the end of the blob segment. DX11 vertex/pixel programs are translated with HLSLcc, other APIs are dropped,
     /// and the shader is re-tagged to the single platform Metal.
-    public sealed class Shader2020
+    public sealed partial class Shader2020
     {
         const int SubVersion = 201806140;
         const int PlatformD3D11 = 4, PlatformMetal = 14;
@@ -785,6 +785,11 @@ namespace Forge.Convert
         /// Measures tiers + code header from the player's own Metal shaders (unity default resources).
         public void MeasureReference(AssetsTools.NET.Extra.AssetsManager am, AssetsTools.NET.Extra.AssetsFileInstance inst)
         {
+            foreach (var info0 in inst.file.GetAssetsOfType(AssetClassID.Shader))
+            {
+                if (IsNewLayout(am.GetBaseField(inst, info0))) { MeasureReferenceN(am, inst); return; }
+                break;
+            }
             var tiers = new SortedSet<int>();
             var heads = new Dictionary<string, byte[]>();
             foreach (var info in inst.file.GetAssetsOfType(AssetClassID.Shader))
@@ -833,6 +838,7 @@ namespace Forge.Convert
             var plats = Platforms(bf);
             int pi = plats.IndexOf(PlatformD3D11);
             if (pi < 0) return null;
+            if (IsNewLayout(bf)) return ConvertNew(bf, pi);
             string name = bf["m_ParsedForm"]["m_Name"].AsString;
             var blob = At.Bytes(bf["compressedBlob"]);
             var dx = PlatformData(bf, blob, pi);

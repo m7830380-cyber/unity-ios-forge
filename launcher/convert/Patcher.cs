@@ -75,7 +75,7 @@ namespace Forge.Convert
                 Add("input", RedirectStatic(c, "UnityEngine.Input", "VInput", false));
                 Add("cursor", RedirectCursor(c));
                 Add("screen", RedirectScreen(c));
-                if (game.Era == "u2020") Add("compute", NoComputeShaders(c));
+                Add("compute", NoComputeShaders(c));   // compute shaders are not converted (any era)
                 foreach (var r in Recipes.For(game))
                     Add("recipe:" + r.Name, r.Apply(c, asm));
                 asm.Write(Path.Combine(outDir, Path.GetFileName(path)));

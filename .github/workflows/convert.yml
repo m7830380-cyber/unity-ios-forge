@@ -24,7 +24,7 @@ jobs:
           export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
           dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           mkdir -p "$RUNNER_TEMP/z"
-          cp "$RUNNER_TEMP"/b/ForgeConvert.dll "$RUNNER_TEMP"/b/Mono.Cecil.dll "$RUNNER_TEMP"/b/AssetsTools.NET.dll "$RUNNER_TEMP/z/"
+          cp "$RUNNER_TEMP"/b/ForgeConvert.dll "$RUNNER_TEMP"/b/Mono.Cecil.dll "$RUNNER_TEMP"/b/AssetsTools.NET.dll launcher/convert/data/classdata.tpk "$RUNNER_TEMP/z/"
           (cd "$RUNNER_TEMP/z" && zip -q ../forge-convert.zip *)
           ls -la "$RUNNER_TEMP/forge-convert.zip"
       - name: Publish (private repo)
