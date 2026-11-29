@@ -45,6 +45,7 @@ def resolve(version):
         'unity_arch': 'arm64' if arch == 'ARM64' else 'x64',
         'unity_editor_url': dl['url'],
         'unity_ios_url': ios,
+        'unity_win_url': next((m['url'] for m in dl.get('modules', []) if m['id'] == 'windows-mono'), ''),
     }
 
 

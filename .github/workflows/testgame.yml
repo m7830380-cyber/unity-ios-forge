@@ -1,0 +1,123 @@
+name: Test game
+# Builds the converter's own test game (testgame/project, our content only): a Windows x64 Mono player with its data
+# packed into data.unity3d, per Unity version and render pipeline. Zips go to the private repo's `testgames` release.
+on:
+  workflow_dispatch:
+    inputs:
+      unity:
+        description: 'Unity version or line'
+        default: '6000.2'
+      pipelines:
+        description: 'JSON list: builtin, urp'
+        default: '["builtin","urp"]'
+permissions:
+  contents: read
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        pipeline: ${{ fromJSON(inputs.pipelines) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve Unity
+        id: unity
+        run: python3 ci/resolve_unity.py "${{ inputs.unity }}" | tee -a "$GITHUB_OUTPUT"
+      - name: Restore Unity
+        id: unity-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /Applications/Unity
+          key: unity-${{ steps.unity.outputs.unity_version }}-win-${{ steps.unity.outputs.unity_arch }}-v1
+      - name: Install Unity + Windows (Mono) support
+        if: steps.unity-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          [ -n "${{ steps.unity.outputs.unity_win_url }}" ] || { echo "no windows-mono module"; exit 1; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/editor.pkg" "${{ steps.unity.outputs.unity_editor_url }}" &
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/win.pkg" "${{ steps.unity.outputs.unity_win_url }}" &
+          wait
+          sudo installer -pkg "$RUNNER_TEMP/editor.pkg" -target / >/dev/null
+          sudo installer -pkg "$RUNNER_TEMP/win.pkg" -target / >/dev/null
+          rm -f "$RUNNER_TEMP"/*.pkg
+          sudo chown -R "$(whoami)" /Applications/Unity
+      - name: Save Unity
+        if: steps.unity-cache.outputs.cache-hit != 'true' && matrix.pipeline == 'builtin'
+        uses: actions/cache/save@v4
+        with:
+          path: /Applications/Unity
+          key: unity-${{ steps.unity.outputs.unity_version }}-win-${{ steps.unity.outputs.unity_arch }}-v1
+      - name: Activate Unity
+        timeout-minutes: 12
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          set +e
+          [ "${{ steps.unity.outputs.unity_arch }}" = x64 ] && { sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true; }
+          SERIAL=$(printf '%s' "$UNITY_LICENSE" | python3 -c "import sys,re,base64; d=re.search(r'<DeveloperData Value=\"([^\"]+)\"',sys.stdin.read()).group(1); print(base64.b64decode(d)[4:].decode())")
+          [ -n "$SERIAL" ] || { echo "could not read the serial from UNITY_LICENSE"; exit 1; }
+          echo "::add-mask::$SERIAL"
+          mkdir -p "$RUNNER_TEMP/activate-project"
+          for d in "/Library/Application Support/Unity" "/Library/Application Support/Unity/licenses" "$HOME/Library/Unity/licenses"; do
+            sudo mkdir -p "$d"; sudo chown -R "$(whoami)" "$d"; sudo chmod -R 775 "$d"
+          done
+          sudo chown -R "$(whoami)" "$HOME/Library/Unity" "/Library/Application Support/Unity"
+          mkdir -p "$HOME/Library/Unity/cache"
+          OK="License activated successfully|license is already valid and activated|Successfully activated"
+          for attempt in 1 2; do
+            ci/unity.sh "$RUNNER_TEMP/activate.log" 240 "$OK" -quit -serial "$SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -projectPath "$RUNNER_TEMP/activate-project"
+            rc=$?
+            [ $rc = 0 ] && break
+          done
+          exit $rc
+      - name: Build test game
+        timeout-minutes: 60
+        env:
+          FORGE_OUT: ${{ runner.temp }}/game/ForgeTest
+          FORGE_PIPELINE: ${{ matrix.pipeline }}
+        run: |
+          set +e
+          P=testgame/project
+          printf 'm_EditorVersion: %s\nm_EditorVersionWithRevision: %s (%s)\n' "${{ steps.unity.outputs.unity_version }}" \
+            "${{ steps.unity.outputs.unity_version }}" "${{ steps.unity.outputs.unity_changeset }}" > $P/ProjectSettings/ProjectVersion.txt
+          if [ "${{ matrix.pipeline }}" = urp ]; then
+            python3 - "$P/Packages/manifest.json" "${{ steps.unity.outputs.unity_version }}" <<'PY'
+          import json, sys
+          m = json.load(open(sys.argv[1])); line = '.'.join(sys.argv[2].split('.')[:2])
+          m['dependencies']['com.unity.render-pipelines.universal'] = {'6000.0': '17.0.4', '6000.1': '17.1.0', '6000.2': '17.2.0', '6000.3': '17.3.0', '6000.4': '17.4.0'}.get(line, '17.2.0')
+          json.dump(m, open(sys.argv[1], 'w'), indent=2)
+          PY
+          fi
+          ci/unity.sh "$RUNNER_TEMP/unity.log" 3000 "" -quit -projectPath "$PWD/$P" -buildTarget StandaloneWindows64 -executeMethod TestGameBuild.Build
+          rc=$?
+          grep -n "\[TestGameBuild\]" "$RUNNER_TEMP/unity.log" | cut -c1-300
+          echo "---- errors"; grep -n -E "error CS|Exception|Package Manager.*[Ee]rror" "$RUNNER_TEMP/unity.log" | cut -c1-240 | head -30
+          [ -f "$FORGE_OUT/ForgeTest_Data/data.unity3d" ] || { echo "no data.unity3d"; tail -n 40 "$RUNNER_TEMP/unity.log" | cut -c1-240; exit 1; }
+          ls -la "$FORGE_OUT" "$FORGE_OUT/ForgeTest_Data" | head -30
+          exit $rc
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          Z="ForgeTest-${{ steps.unity.outputs.unity_version }}-${{ matrix.pipeline }}.zip"
+          (cd "$RUNNER_TEMP/game" && zip -qry "$RUNNER_TEMP/$Z" ForgeTest)
+          ls -la "$RUNNER_TEMP/$Z"
+          gh release view testgames --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create testgames --title "converter test games" --notes "Forge's own test game, Windows Mono builds" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload testgames "$RUNNER_TEMP/$Z" --clobber --repo "$PRIVATE_REPO"
+      - name: Return Unity license
+        if: always()
+        timeout-minutes: 4
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          ls -d /Applications/Unity/Unity.app /Applications/Unity/*/Unity.app >/dev/null 2>&1 || exit 0
+          ci/unity.sh "$RUNNER_TEMP/return.log" 150 "" -quit -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
