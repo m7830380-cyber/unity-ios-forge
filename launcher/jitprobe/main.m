@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <mach/mach.h>
 #include <libkern/OSCacheControl.h>
+#include <signal.h>
+#include <pthread.h>
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 #define CS_OPS_STATUS 0
@@ -94,6 +96,48 @@ static NSString *s_dual(void) {
     return [NSString stringWithFormat:@"(MAP_JIT=%d) %@", jit, check(a, b)];
 }
 
+
+// S6: lazy page flipping from a fault handler (what Mono will do): page starts RX; a write faults ->
+// handler makes it RW and the write retries; executing it then faults -> handler makes it RX again.
+// Also checks a second thread executing while the main thread rewrites.
+static void *g6page; static volatile int g6rw, g6faults;
+static void s6_handler(int sig, siginfo_t *si, void *uc) {
+    char *a = si->si_addr;
+    if (a >= (char *)g6page && a < (char *)g6page + PG) {
+        g6faults++;
+        if (g6rw) { mprotect(g6page, PG, PROT_READ | PROT_EXEC); g6rw = 0; sys_icache_invalidate(g6page, PG); }
+        else { mprotect(g6page, PG, PROT_READ | PROT_WRITE); g6rw = 1; }
+        return;
+    }
+    signal(sig, SIG_DFL);
+}
+static volatile int g6stop, g6bad; static volatile long g6calls;
+static void *s6_thread(void *x) {
+    while (!g6stop) { int r = ((fn_t)g6page)(); if (r != 42 && r != 7) g6bad++; g6calls++; }
+    return NULL;
+}
+static NSString *s_fault_flip(void) {
+    struct sigaction sa = {0}, o1, o2; sa.sa_sigaction = s6_handler; sa.sa_flags = SA_SIGINFO; sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &o1); sigaction(SIGSEGV, &sa, &o2);
+    g6page = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (g6page == MAP_FAILED) return @"mmap failed";
+    memcpy(g6page, CODE42, sizeof CODE42);
+    mprotect(g6page, PG, PROT_READ | PROT_EXEC); g6rw = 0; sys_icache_invalidate(g6page, PG);
+    int a = ((fn_t)g6page)();
+    memcpy(g6page, CODE7, sizeof CODE7);           // faults: RX -> RW
+    int b = ((fn_t)g6page)();                      // faults: RW -> RX
+    int single = g6faults;
+    pthread_t t; pthread_create(&t, NULL, s6_thread, NULL);
+    for (int i = 0; i < 2000; i++) {
+        volatile uint32_t *w = g6page; w[0] = (i & 1) ? CODE7[0] : CODE42[0];
+        usleep(50);
+    }
+    g6stop = 1; pthread_join(t, NULL);
+    sigaction(SIGBUS, &o1, NULL); sigaction(SIGSEGV, &o2, NULL);
+    return [NSString stringWithFormat:@"%@ (faults %d single, %d total, other-thread calls %ld, bad %d)",
+            check(a, b), single, g6faults, g6calls, g6bad];
+}
+
 typedef NSString *(*strategy_t)(void);
 static const struct { const char *name; strategy_t fn; } STRATS[] = {
     { "S3 mprotect toggle RW<->RX", s_toggle },
@@ -101,6 +145,7 @@ static const struct { const char *name; strategy_t fn; } STRATS[] = {
     { "S4 MAP_JIT + jit_write_protect", s_mapjit_wp },
     { "S1 RWX + MAP_JIT", s_rwx_mapjit },
     { "S2 RWX plain", s_rwx_plain },
+    { "S6 fault-handler page flip", s_fault_flip },
 };
 #define NSTRATS (sizeof STRATS / sizeof STRATS[0])
 
