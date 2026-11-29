@@ -104,36 +104,21 @@ static const struct { const char *name; strategy_t fn; } STRATS[] = {
 };
 #define NSTRATS (sizeof STRATS / sizeof STRATS[0])
 
-static NSString *probe(void) {
-    PG = getpagesize();
-    NSString *resPath = docs(@"jitprobe.txt"), *markPath = docs(@"jitprobe.pending");
-    NSMutableDictionary *res = [NSMutableDictionary dictionaryWithContentsOfFile:docs(@"jitprobe.plist")] ?: [NSMutableDictionary new];
+static NSMutableDictionary *gRes;
+static NSString *gMode;
+static NSMutableString *gLog;
 
-    NSString *pending = [NSString stringWithContentsOfFile:markPath encoding:NSUTF8StringEncoding error:nil];
-    if (pending.length) res[pending] = @"CRASHED (app was killed)";
-    [[NSFileManager defaultManager] removeItemAtPath:markPath error:nil];
-
+static NSString *render(NSString *status) {
     uint32_t flags = 0; csops(getpid(), CS_OPS_STATUS, &flags, sizeof flags);
     NSMutableString *out = [NSMutableString new];
     [out appendFormat:@"iOS %@  %@\n", UIDevice.currentDevice.systemVersion, UIDevice.currentDevice.model];
-    [out appendFormat:@"cs flags 0x%08x  CS_DEBUGGED=%d  get-task-allow=%d\n\n", flags, !!(flags & CS_DEBUGGED), !!(flags & CS_GET_TASK_ALLOW)];
-    // results depend on whether JIT was enabled for this launch, so key them by that
-    NSString *mode = (flags & CS_DEBUGGED) ? @"debugged" : @"plain";
-
-    for (size_t i = 0; i < NSTRATS; i++) {
-        NSString *key = [NSString stringWithFormat:@"%@|%s", mode, STRATS[i].name];
-        if (!res[key]) {
-            [key writeToFile:markPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            sync();
-            res[key] = STRATS[i].fn();
-            [[NSFileManager defaultManager] removeItemAtPath:markPath error:nil];
-            [res writeToFile:docs(@"jitprobe.plist") atomically:YES];
-        }
-    }
+    [out appendFormat:@"cs flags 0x%08x  CS_DEBUGGED=%d  get-task-allow=%d\n", flags, !!(flags & CS_DEBUGGED), !!(flags & CS_GET_TASK_ALLOW)];
+    [out appendFormat:@"this launch: %@\n\n", [gMode isEqual:@"plain"] ? @"normal" : @"JIT-enabled"];
+    [out appendFormat:@">> %@\n\n", status];
     for (NSString *m in @[ @"plain", @"debugged" ]) {
         BOOL any = NO;
         for (size_t i = 0; i < NSTRATS; i++) {
-            NSString *v = res[[NSString stringWithFormat:@"%@|%s", m, STRATS[i].name]];
+            NSString *v = gRes[[NSString stringWithFormat:@"%@|%s", m, STRATS[i].name]];
             if (!v) continue;
             if (!any) [out appendFormat:@"[%@ launch]\n", [m isEqual:@"plain"] ? @"normal" : @"JIT-enabled"];
             any = YES;
@@ -141,9 +126,37 @@ static NSString *probe(void) {
         }
         if (any) [out appendString:@"\n"];
     }
-    [out appendString:@"Open it once normally and once with TrollStore \"Open with JIT\", then send this text."];
-    [out writeToFile:resPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [out writeToFile:docs(@"jitprobe.txt") atomically:YES encoding:NSUTF8StringEncoding error:nil];
     return out;
+}
+
+static void probeInit(void) {
+    PG = getpagesize();
+    gRes = [NSMutableDictionary dictionaryWithContentsOfFile:docs(@"jitprobe.plist")] ?: [NSMutableDictionary new];
+    NSString *markPath = docs(@"jitprobe.pending");
+    NSString *pending = [NSString stringWithContentsOfFile:markPath encoding:NSUTF8StringEncoding error:nil];
+    if (pending.length) gRes[pending] = @"CRASHED (app was killed)";
+    [[NSFileManager defaultManager] removeItemAtPath:markPath error:nil];
+    [gRes writeToFile:docs(@"jitprobe.plist") atomically:YES];
+    uint32_t flags = 0; csops(getpid(), CS_OPS_STATUS, &flags, sizeof flags);
+    gMode = (flags & CS_DEBUGGED) ? @"debugged" : @"plain";
+}
+
+// index of the next untested strategy for this launch mode, or -1
+static long nextPending(void) {
+    for (size_t i = 0; i < NSTRATS; i++)
+        if (!gRes[[NSString stringWithFormat:@"%@|%s", gMode, STRATS[i].name]]) return (long)i;
+    return -1;
+}
+
+static void runOne(long i) {
+    NSString *key = [NSString stringWithFormat:@"%@|%s", gMode, STRATS[i].name];
+    NSString *markPath = docs(@"jitprobe.pending");
+    [key writeToFile:markPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    sync();
+    gRes[key] = STRATS[i].fn();
+    [[NSFileManager defaultManager] removeItemAtPath:markPath error:nil];
+    [gRes writeToFile:docs(@"jitprobe.plist") atomically:YES];
 }
 
 @interface VC : UIViewController
@@ -161,13 +174,43 @@ static NSString *probe(void) {
     [self.view addSubview:_tv];
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:@"Copy results" forState:UIControlStateNormal];
-    b.frame = CGRectMake(12, self.view.bounds.size.height - 48, 200, 40);
+    b.frame = CGRectMake(12, self.view.bounds.size.height - 48, 140, 40);
     b.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
     [b addTarget:self action:@selector(copyText) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:b];
-    _tv.text = probe();
+    UIButton *r = [UIButton buttonWithType:UIButtonTypeSystem];
+    [r setTitle:@"Reset" forState:UIControlStateNormal];
+    r.frame = CGRectMake(self.view.bounds.size.width - 112, self.view.bounds.size.height - 48, 100, 40);
+    r.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin;
+    [r addTarget:self action:@selector(reset) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:r];
+    probeInit();
+    [self step];
+}
+// Show the screen first, then run one test at a time with a visible pause, so a test that kills
+// the app is obvious and every reopen makes progress.
+- (void)step {
+    long i = nextPending();
+    if (i < 0) {
+        _tv.text = render([NSString stringWithFormat:@"DONE for %@ launch. %@",
+            [gMode isEqual:@"plain"] ? @"normal" : @"JIT-enabled",
+            [gMode isEqual:@"plain"] ? @"Now open it with TrollStore \"Open with JIT\" (it may close a few times; keep reopening), then Copy results."
+                                     : @"Tap Copy results and send them."]);
+        return;
+    }
+    _tv.text = render([NSString stringWithFormat:@"Running %s ... if the app closes now, that's a result: just open it again (same way) and it continues.", STRATS[i].name]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        runOne(i);
+        [self step];
+    });
 }
 - (void)copyText { UIPasteboard.generalPasteboard.string = _tv.text; }
+- (void)reset {
+    for (NSString *f in @[ @"jitprobe.plist", @"jitprobe.pending", @"jitprobe.txt" ])
+        [[NSFileManager defaultManager] removeItemAtPath:docs(f) error:nil];
+    probeInit();
+    [self step];
+}
 @end
 
 @interface AD : UIResponder <UIApplicationDelegate>
