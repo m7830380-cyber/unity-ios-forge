@@ -7,14 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       engines:
-        description: 'Engine packs to build, JSON list of Unity lines (2020.3 = also the IPA)'
+        description: 'Engine packs to build, JSON list of Unity lines or exact versions, e.g. 6000.3 or 6000.3.5f1 (2020.3 = also the IPA)'
         default: '["2020.3"]'
+      parallel:
+        description: 'Max engines building at once (leave Mac slots free for other projects)'
+        default: '4'
   push:
     paths: [launcher/player/**, launcher/convert/**, launcher/native/**, shim/**, mod/**, ci/full_icalls.sh, .github/workflows/launcher.yml]
 permissions:
   contents: read
 concurrency:
-  group: launcher-${{ github.event_name == 'workflow_dispatch' && inputs.engines || 'push' }}
+  group: launcher-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'push' }}
   cancel-in-progress: true
 env:
   PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
@@ -24,6 +27,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.parallel || '4') }}
       matrix:
         line: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.engines || '["2020.3"]') }}
     steps:
@@ -34,10 +38,16 @@ jobs:
           L="${{ matrix.line }}"
           if [ "$L" = 2020.3 ]; then
             # the built-in engine (in the IPA): pinned player, also runs 2019.4-2020.2 data
-            printf 'UNITY_WANT=2020.3.48f1\nENGINE_ACCEPTS=2019.4 2020.1 2020.2 2020.3\nMONO_RELEASE=mono-ios\nBUILD_IPA=1\n' >> "$GITHUB_ENV"
+            printf 'UNITY_WANT=2020.3.48f1\nENGINE_ACCEPTS=2019.4 2020.1 2020.2 2020.3\nMONO_RELEASE=mono-ios\nBUILD_IPA=1\nENGINE_ID=2020.3\n' >> "$GITHUB_ENV"
           else
-            # newest public patch of the line (resolve_unity falls back to it)
-            printf 'UNITY_WANT=%s\nENGINE_ACCEPTS=%s\nMONO_RELEASE=mono-ios-%s\nBUILD_IPA=0\n' "$L" "$L" "$L" >> "$GITHUB_ENV"
+            # "6000.3" = newest public patch of the line; "6000.3.5f1" = that exact version (per-version engine)
+            LN=$(echo "$L" | cut -d. -f1,2)
+            case "$LN" in
+              2020.*) MR=mono-ios;; 2021.*) MR=mono-ios-2021.3;; 2022.*) MR=mono-ios-2022.3;; 2023.1) MR=mono-ios-2023.2;;
+              6000.5|6000.6) MR=mono-ios-6000.4;; *) MR=mono-ios-$LN;;
+            esac
+            printf 'UNITY_WANT=%s\nENGINE_ACCEPTS=%s\nMONO_RELEASE=%s\nBUILD_IPA=0\nENGINE_ID=%s\n' "$L" "$LN" "$MR" "$L" >> "$GITHUB_ENV"
+            L=$LN
           fi
           echo "ENGINE_LINE=$L" >> "$GITHUB_ENV"
 
@@ -65,7 +75,7 @@ jobs:
           sudo chown -R "$(whoami)" /Applications/Unity
 
       - name: Save Unity
-        if: steps.unity-cache.outputs.cache-hit != 'true'
+        if: steps.unity-cache.outputs.cache-hit != 'true' && env.ENGINE_ID == env.ENGINE_LINE
         uses: actions/cache/save@v4
         with:
           path: /Applications/Unity
@@ -170,7 +180,7 @@ jobs:
           ! grep -rq -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig"
           ci/full_icalls.sh xcode
           M=xcode/Libraries/ForgeMono
-          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC -DFORGE_MONO_NEW=$([ "$ENGINE_LINE" = 2020.3 ] && echo 0 || echo 1) \
+          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC -DFORGE_MONO_NEW=$(case "$ENGINE_LINE" in 2020.*) echo 0;; *) echo 1;; esac) \
             -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
           xcrun -sdk iphoneos libtool -static -o "$M/libforgeshim.a" "$RUNNER_TEMP/il2cpp_mono.o"
           nm -gU "$M/libforgeshim.a" | grep -c " _il2cpp_" | xargs echo "shim il2cpp exports:"
@@ -194,12 +204,19 @@ jobs:
       - name: Xcode build
         run: |
           cd xcode
-          # Intel-only editors export x86_64 il2cpp tools; the build script picks deploy_<host arch> (Rosetta runs them)
+          # the GameAssembly script runs IL2CPP/build/deploy_<host arch>; some editors export deploy_x86_64 (Intel-only,
+          # Rosetta runs it) or a plain deploy/: give it a real deploy_arm64 copy (the script copies the tree elsewhere)
           D=Il2CppOutputProject/IL2CPP/build
-          if [ -d "$D/deploy_x86_64" ] && [ ! -e "$D/deploy_arm64" ]; then
-            ln -s deploy_x86_64 "$D/deploy_arm64"
-            B="$D/deploy_x86_64/bee_backend"; [ -d "$B" ] && [ ! -e "$B/mac-arm64" ] && ln -s "$(ls "$B" | grep -i mac | head -n 1)" "$B/mac-arm64"
-            sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          echo "il2cpp tools: $(ls "$D" 2>/dev/null | tr '\n' ' ')"
+          if [ -d "$D" ] && [ ! -d "$D/deploy_arm64" ]; then
+            S=$(ls -d "$D"/deploy_x86_64 "$D"/deploy "$D"/deploy_* 2>/dev/null | head -n 1)
+            if [ -n "$S" ]; then
+              cp -R "$S" "$D/deploy_arm64"
+              B="$D/deploy_arm64/bee_backend"
+              [ -d "$B" ] && [ ! -e "$B/mac-arm64" ] && { M=$(ls "$B" | grep -i mac | head -n 1); [ -n "$M" ] && cp -R "$B/$M" "$B/mac-arm64"; }
+              echo "deploy_arm64 <- ${S##*/}"
+              sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+            fi
           fi
           set +e
           xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
@@ -242,13 +259,13 @@ jobs:
           git clone -q --depth 1 --branch 2.1.1 --recurse-submodules --shallow-submodules https://github.com/opa334/TrollStore.git ts
           brew install openssl@3 pkg-config >/dev/null 2>&1 || true
           PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig" make -s -C ts/Exploits/fastPathSign >/dev/null
-          E="engine-$ENGINE_LINE"; rm -rf pack && mkdir -p "pack/$E"
+          E="engine-$ENGINE_ID"; rm -rf pack && mkdir -p "pack/$E"
           cp -R "$FORGE_APP_DIR/Frameworks/UnityFramework.framework" "$FORGE_APP_DIR/MonoRuntime" "$FORGE_APP_DIR/Data" "pack/$E/"
           rm -rf "pack/$E/UnityFramework.framework/_CodeSignature"
           ts/Exploits/fastPathSign/fastPathSign "pack/$E/UnityFramework.framework/UnityFramework" | tail -n 1
           ACC=$(printf '"%s",' $ENGINE_ACCEPTS); ACC="[${ACC%,}]"
-          printf '{"line":"%s","unity":"%s","accepts":%s,"build":"%s","forge":"%s"}\n' "$ENGINE_LINE" "${{ steps.unity.outputs.unity_version }}" \
-            "$ACC" "${{ github.run_number }}" "${GITHUB_SHA::7}" > "pack/$E/engine.json"
+          printf '{"id":"%s","line":"%s","unity":"%s","exact":%s,"accepts":%s,"build":"%s","forge":"%s"}\n' "$ENGINE_ID" "$ENGINE_LINE" "${{ steps.unity.outputs.unity_version }}" \
+            "${{ steps.unity.outputs.unity_exact }}" "$ACC" "${{ github.run_number }}" "${GITHUB_SHA::7}" > "pack/$E/engine.json"
           cat "pack/$E/engine.json"
           (cd pack && zip -qr "../$E.zip" "$E")
           ls -la "$E.zip"
@@ -269,7 +286,7 @@ jobs:
           fi
           if [ -n "${{ steps.pack.outputs.zip }}" ]; then
             gh release view engines --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
-              gh release create engines --title "Forge engines" --notes "Unity engines for the Forge launcher (Unity engines tab). engine-<line>.zip" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+              gh release create engines --title "Forge engines" --notes "Unity engines for the Forge launcher (Unity engines tab). engine-<line or version>.zip" --prerelease --repo "$PRIVATE_REPO" >/dev/null
             gh release upload engines "${{ steps.pack.outputs.zip }}" --clobber --repo "$PRIVATE_REPO"
             echo "engine published"
           else
@@ -285,7 +302,7 @@ jobs:
           cd "$RUNNER_TEMP"; mkdir -p logs
           cp unity.log xcodebuild.log logs/ 2>/dev/null
           [ -n "$(ls logs)" ] || exit 0
-          zip -qr "launcher-logs-$ENGINE_LINE.zip" logs
+          zip -qr "launcher-logs-$ENGINE_ID.zip" logs
           gh release view launcher-logs --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
             gh release create launcher-logs --title "launcher build logs" --notes "unity + xcodebuild logs of the last launcher build" --prerelease --repo "$PRIVATE_REPO" >/dev/null
-          gh release upload launcher-logs "launcher-logs-$ENGINE_LINE.zip" --clobber --repo "$PRIVATE_REPO"
+          gh release upload launcher-logs "launcher-logs-$ENGINE_ID.zip" --clobber --repo "$PRIVATE_REPO"

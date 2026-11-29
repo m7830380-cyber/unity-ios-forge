@@ -6,6 +6,7 @@ set -euo pipefail
 X="$1"                                   # Xcode project dir
 F="$X/Classes/Native/UnityICallRegistration.cpp"
 L="$X/Libraries/libiPhone-lib.a"
+[ -f "$L" ] || L=$(find "$X" -name "libiPhone-lib*.a" -not -path "*/DerivedData/*" | head -n 1)
 # Unity 2022+: under Il2CppOutputProject/Source/il2cppOutput
 [ -f "$F" ] || F=$(find "$X" -name UnityICallRegistration.cpp -not -path "*/DerivedData/*" | head -n 1)
 [ -n "$F" ] && [ -f "$F" ] || { echo "no UnityICallRegistration.cpp; candidates:"; find "$X" -maxdepth 4 -iname "*Registration*" | sed "s#^$X/##" | head; exit 1; }
@@ -14,7 +15,8 @@ fn=$(perl -ne 'if (/^\s*void\s+(\w+)\s*\(\s*\)\s*$/ || /^\s*void\s+(\w+)\s*\(\s*
 [ -n "$fn" ] || fn=RegisterAllStrippedInternalCalls
 { grep -v "^\s*$" "$F" | head -4 | cut -c1-120; } || true
 before=$(grep -c "^[[:space:]]*Register_[A-Za-z0-9_]*();" "$F" || true)
-nm -gU "$L" 2>/dev/null | perl -ne 'if (/ T __Z(\d+)(Register_\w+)v$/ && length($2) == $1) { print "$2\n" }' | sort -u > "$X/.icalls"
+[ -n "$L" ] && [ -f "$L" ] || { echo "icalls: no libiPhone-lib.a; kept the generated file"; find "$X/Libraries" -maxdepth 2 -name "*.a" | sed "s#^$X/##" | head; exit 0; }
+{ nm -gU "$L" 2>/dev/null || true; } | perl -ne 'if (/ T __Z(\d+)(Register_\w+)v$/ && length($2) == $1) { print "$2\n" }' | sort -u > "$X/.icalls"
 n=$(wc -l < "$X/.icalls" | tr -d ' ')
 [ "$n" -gt "$before" ] || { echo "icalls: library has $n, generated file $before; kept"; exit 0; }
 {
