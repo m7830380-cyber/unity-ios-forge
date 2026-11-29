@@ -14,6 +14,8 @@ using UnityEngine.Rendering;
 //   LAUNCHER_OUT   Xcode project output dir
 //   MONO_IOS_DIR   extracted mono-ios release (lib/*.a, include/mono-2.0)
 //   FORGE_SHIM     launcher/player/shim/il2cpp_mono.cpp
+//   FORGE_HOST     launcher/player/host/ForgeLauncher.mm (launcher UI, shown before Unity starts)
+//   FORGE_MANAGED  dir with the launcher's managed code (ForgeConvert.dll + deps, classdata.tpk, ForgeShim/ForgeTouch)
 public static class LauncherBuild
 {
     const string ScenePath = "Assets/Scenes/Boot.unity";
@@ -155,6 +157,8 @@ public static class LauncherBuild
         // libil2cpp headers whose il2cpp_* declarations clash with the shim's Mono-typed definitions.
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgeshim.a");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgenative.a");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmonobdwgc-2.0.a");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-liconv");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lz");
@@ -212,6 +216,17 @@ public static class LauncherBuild
         }
         Log("script assemblies in Data/Managed: " + ns);
 
+        // 5. the launcher: its managed code (importer, touch layer) in MonoRuntime/Forge, its UI in the framework
+        string forgeOut = Path.Combine(rt, "Forge");
+        string forgeIn = Env("FORGE_MANAGED") ?? throw new Exception("FORGE_MANAGED not set");
+        CopyDir(forgeIn, forgeOut);
+        Log("MonoRuntime/Forge: " + string.Join(" ", Directory.GetFiles(forgeOut).Select(Path.GetFileName)));
+        string host = Env("FORGE_HOST") ?? throw new Exception("FORGE_HOST not set");
+        string hostDst = Path.Combine(path, "Classes", "ForgeLauncher.mm");
+        File.Copy(host, hostDst, true);
+        proj.AddFileToBuildWithFlags(fw, proj.AddFile("Classes/ForgeLauncher.mm", "Classes/ForgeLauncher.mm", PBXSourceTree.Source), "-fobjc-arc");
+        PatchDataBundleDir(path);
+
         proj.WriteToFile(projPath);
         // Unity 2020.3 sets GCC_THUMB_SUPPORT = NO; Xcode 16 turns that into -mno-thumb, which clang rejects for arm64.
         File.WriteAllText(projPath, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(projPath),
@@ -228,6 +243,35 @@ public static class LauncherBuild
         plist.WriteToFile(plistPath);
         RedirectNativeLog(path);
         Log("Xcode project post-processed");
+    }
+
+    // UnityDataBundleDir() is the folder that contains Data/ (the .app). The launcher points it at the chosen game's
+    // folder: the trampoline's definition is renamed and wrapped by one that returns $FORGE_DATA_ROOT when set.
+    static void PatchDataBundleDir(string path)
+    {
+        var def = new System.Text.RegularExpressions.Regex(@"(const\s+char\s*\*\s*)UnityDataBundleDir(\s*\(\s*(void)?\s*\)\s*\{)");
+        foreach (var f in Directory.GetFiles(Path.Combine(path, "Classes"), "*.*", SearchOption.AllDirectories))
+        {
+            string ext = Path.GetExtension(f);
+            if (ext != ".mm" && ext != ".m" && ext != ".cpp" && ext != ".c") continue;
+            string src = File.ReadAllText(f);
+            if (!def.IsMatch(src)) continue;
+            src = def.Replace(src, "$1ForgeOrigUnityDataBundleDir$2", 1);
+            src += @"
+
+// Forge launcher: the game folder chosen in the launcher UI (contains Data/), else the app bundle
+extern ""C"" const char* UnityDataBundleDir()
+{
+    const char* forge = getenv(""FORGE_DATA_ROOT"");
+    return (forge && *forge) ? forge : ForgeOrigUnityDataBundleDir();
+}
+";
+            if (!src.Contains("#include <stdlib.h>")) src = "#include <stdlib.h>\n" + src;
+            File.WriteAllText(f, src);
+            Log("UnityDataBundleDir redirect in " + f.Substring(path.Length + 1));
+            return;
+        }
+        throw new Exception("UnityDataBundleDir() definition not found in Classes/");
     }
 
     // stdout/stderr (Unity player log, Mono) -> Documents/player.log, previous run kept as player-prev.log

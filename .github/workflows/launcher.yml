@@ -5,7 +5,7 @@ name: Launcher player
 on:
   workflow_dispatch:
   push:
-    paths: [launcher/player/**, .github/workflows/launcher.yml]
+    paths: [launcher/player/**, launcher/convert/**, launcher/native/**, shim/**, mod/**, .github/workflows/launcher.yml]
 permissions:
   contents: read
 concurrency:
@@ -59,6 +59,29 @@ jobs:
           sudo xcode-select -s "${XC:-$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)}"
           xcodebuild -version | head -1
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Managed (importer, shim, touch layer)
+        run: |
+          set -euo pipefail
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+          UM=$(find /Applications/Unity -type d -path "*iOSSupport/Variations/il2cpp/Releasearm64_managed" | head -n 1)
+          [ -n "$UM" ] || { echo "iOS managed UnityEngine dir not found"; exit 1; }
+          OUT="$RUNNER_TEMP/forge-managed"; mkdir -p "$OUT"
+          dotnet build shim/ForgeShim.csproj -c Release -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo | tail -n 3
+          dotnet build mod/ForgeTouch.csproj -c Release -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo | tail -n 3
+          dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b/convert" -v q -nologo | tail -n 3
+          cp "$RUNNER_TEMP/b/shim/ForgeShim.dll" "$RUNNER_TEMP/b/mod/ForgeTouch.dll" "$OUT/"
+          cp "$RUNNER_TEMP"/b/convert/ForgeConvert.dll "$RUNNER_TEMP"/b/convert/Mono.Cecil.dll "$RUNNER_TEMP"/b/convert/AssetsTools.NET.dll "$OUT/"
+          curl -fsSL --retry 3 -o "$OUT/classdata.tpk" "https://raw.githubusercontent.com/nesrak1/UABEA/057e2f6ae67ebc94a38faca9f946f8577162fa99/ReleaseFiles/classdata.tpk"
+          ls "$OUT"
+          echo "FORGE_MANAGED=$OUT" >> "$GITHUB_ENV"
+
+      - name: Native deps
+        run: launcher/native/fetch_deps.sh "$RUNNER_TEMP/ndeps" | tail -n 1
+
       - name: Mono iOS libs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -99,6 +122,7 @@ jobs:
           LAUNCHER_OUT: ${{ github.workspace }}/xcode
           MONO_IOS_DIR: ${{ runner.temp }}/mono-ios
           FORGE_SHIM: ${{ github.workspace }}/launcher/player/shim/il2cpp_mono.cpp
+          FORGE_HOST: ${{ github.workspace }}/launcher/player/host/ForgeLauncher.mm
         run: |
           set +e
           P=launcher/player/project
@@ -123,6 +147,8 @@ jobs:
             -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
           xcrun -sdk iphoneos libtool -static -o "$M/libforgeshim.a" "$RUNNER_TEMP/il2cpp_mono.o"
           nm -gU "$M/libforgeshim.a" | grep -c " _il2cpp_" | xargs echo "shim il2cpp exports:"
+          launcher/native/build_native.sh "$RUNNER_TEMP/ndeps" "$M/libforgenative.a" arm64 "$(sysctl -n hw.ncpu)"
+          nm -gU "$M/libforgenative.a" 2>/dev/null | grep -E " _forge_(unzip|native_register)$" | wc -l | xargs echo "native entry points:"
 
       - name: Return Unity license
         if: always()
@@ -157,7 +183,7 @@ jobs:
           sed "s/FORGE_BUNDLE_ID/com.forge.launcher/" "$GITHUB_WORKSPACE/shell/ent.plist" > ent.plist
           for fw in "$APP"/Frameworks/*.framework; do [ -d "$fw" ] && ldid -S "$fw/$(basename "$fw" .framework)"; done
           ldid -Sent.plist "$APP/$EXE"
-          echo "MonoRuntime: $(ls "$APP/MonoRuntime/Managed" | wc -l) assemblies; Data/Managed: $(ls "$APP/Data/Managed" | tr '\n' ' ')"
+          echo "MonoRuntime: $(ls "$APP/MonoRuntime/Managed" | wc -l) assemblies; Forge: $(ls "$APP/MonoRuntime/Forge" | tr '\n' ' ')"
           U="$APP/Frameworks/UnityFramework.framework/UnityFramework"
           nm -gU "$U" | grep -c " _il2cpp_" | xargs echo "il2cpp API exports:"
           nm -gU "$U" | grep -q "_mono_forge_wx_fault" && echo "Mono + W^X patch linked"
@@ -169,7 +195,7 @@ jobs:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          NOTES="Launcher player (boot test): Unity ${{ steps.unity.outputs.unity_version }} iOS player on Mono JIT via the il2cpp shim. forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Install with TrollStore, open with JIT."
+          NOTES="Forge launcher: import Windows Unity (Mono, 2019.4-2020.3) game zips and play them, converted on the phone. Unity ${{ steps.unity.outputs.unity_version }} iOS player on Mono JIT via the il2cpp shim. forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Install with TrollStore, open with JIT."
           gh release view launcher --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
             gh release create launcher --title "Forge launcher" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
           gh release edit launcher --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null

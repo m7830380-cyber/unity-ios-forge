@@ -9,6 +9,22 @@ namespace ForgeTouch
     {
         static StreamWriter log;
 
+        /// Forge launcher: games open files relative to the working directory (config, saves, ...). Make that a
+        /// per-game folder in Documents that survives re-imports: Documents/Forge/Saves/<game>.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void Early()
+        {
+            try
+            {
+                string root = Environment.GetEnvironmentVariable("FORGE_DATA_ROOT");
+                if (string.IsNullOrEmpty(root)) return;     // a standalone IPA: nothing to do
+                string save = Path.Combine(Application.persistentDataPath, "Forge", "Saves", Path.GetFileName(root.TrimEnd('/')));
+                Directory.CreateDirectory(save);
+                Directory.SetCurrentDirectory(save);
+            }
+            catch (Exception e) { Debug.LogWarning("[Forge] save folder: " + e.Message); }
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         static void Install()
         {
@@ -17,7 +33,7 @@ namespace ForgeTouch
             UnityEngine.Object.DontDestroyOnLoad(go);
             go.hideFlags = HideFlags.HideAndDontSave;
             go.AddComponent<TouchLayer>();
-            Debug.Log($"[Forge] touch layer up: Unity {Application.unityVersion}, {Screen.width}x{Screen.height}, layout {Layout.UserPath}");
+            Debug.Log($"[Forge] touch layer up: Unity {Application.unityVersion}, {Screen.width}x{Screen.height}, layout {Layout.UserPath}, cwd {Environment.CurrentDirectory}");
         }
 
         // Documents/forge.log (previous run: forge-prev.log), visible in the Files app.

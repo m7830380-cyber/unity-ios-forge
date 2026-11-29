@@ -1,0 +1,359 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Forge.Convert
+{
+    public sealed class GameInfo
+    {
+        public string Product, Id, DataDir, ManagedDir, Unity, Era;
+    }
+
+    /// Entry point called by the launcher (forge_convert_run in the shim), on the phone:
+    ///   import --raw &lt;unzipped game&gt; --staging &lt;dir to delete afterwards&gt; --games &lt;games root&gt; --bundle &lt;Forge.app&gt; --docs &lt;Documents&gt;
+    ///   reconvert &lt;game dir&gt; --games ... --bundle ... --docs ...      (re-patch assemblies + runtime config only)
+    /// Returns 0 = ok, 2 = ok with warnings, 1 = failed.
+    public static class Entry
+    {
+        public const int ConverterVersion = 1;
+        static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
+
+        public static int Run(string[] args)
+        {
+            var opt = new Dictionary<string, string>();
+            var pos = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i].StartsWith("--", StringComparison.Ordinal) && i + 1 < args.Length) opt[args[i].Substring(2)] = args[++i];
+                else pos.Add(args[i]);
+            }
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                int rc;
+                if (pos.Count >= 1 && pos[0] == "import") rc = Import(opt);
+                else if (pos.Count >= 2 && pos[0] == "reconvert") rc = Reconvert(pos[1], opt);
+                else if (pos.Count >= 3 && pos[0] == "convertfile") rc = ConvertOne(pos[1], pos[2], opt);
+                else { Native.Log("usage: import --raw ... | reconvert <gameDir> ..."); return 1; }
+                Native.Log($"finished in {sw.Elapsed.TotalSeconds:F0} s (exit {rc})");
+                return rc;
+            }
+            catch (Exception e)
+            {
+                Native.Log("FAILED: " + e);
+                return 1;
+            }
+        }
+
+        // ------------------------------------------------------------------ paths of the launcher's own files
+        sealed class Launcher
+        {
+            public string Bundle, Runtime, Forge, Data, Tpk, Shim, Games, Docs;
+            public Launcher(Dictionary<string, string> o)
+            {
+                Bundle = o["bundle"];
+                Runtime = Path.Combine(Bundle, "MonoRuntime", "Managed");
+                Forge = Path.Combine(Bundle, "MonoRuntime", "Forge");
+                Data = Path.Combine(Bundle, "Data");
+                Tpk = Path.Combine(Forge, "classdata.tpk");
+                Shim = Path.Combine(Forge, "ForgeShim.dll");
+                Games = o["games"];
+                o.TryGetValue("docs", out Docs);
+            }
+        }
+
+        static string FindDataDir(string root)
+        {
+            var cands = new List<string>();
+            void Walk(string d, int depth)
+            {
+                if (depth > 3) return;
+                foreach (var sub in Directory.GetDirectories(d))
+                {
+                    if (sub.EndsWith("_Data", StringComparison.Ordinal) &&
+                        (File.Exists(Path.Combine(sub, "globalgamemanagers")) || File.Exists(Path.Combine(sub, "data.unity3d"))))
+                        cands.Add(sub);
+                    Walk(sub, depth + 1);
+                }
+            }
+            Walk(root, 0);
+            return cands.OrderBy(c => c.Length).FirstOrDefault();
+        }
+
+        static string UnityVersionOf(string file)
+        {
+            var head = new byte[256];
+            using (var f = File.OpenRead(file)) f.Read(head, 0, head.Length);
+            var m = VerRe.Match(Encoding.ASCII.GetString(head));
+            return m.Success ? m.Value : null;
+        }
+
+        static string EraFor(string ver)
+        {
+            var m = VerRe.Match(ver ?? "");
+            if (!m.Success) return null;
+            int major = int.Parse(m.Groups[1].Value);
+            if (major >= 6000) return "u6000";
+            if (major >= 2021) return "u2022";
+            if (major >= 2019) return "u2020";
+            return null;
+        }
+
+        static string Sanitize(string s)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in s) sb.Append(char.IsLetterOrDigit(c) ? c : c == ' ' || c == '-' || c == '_' || c == '.' ? c : '_');
+            var r = sb.ToString().Trim().TrimEnd('.');
+            return r.Length == 0 ? "game" : r;
+        }
+
+        // ------------------------------------------------------------------ import
+        static int Import(Dictionary<string, string> o)
+        {
+            var L = new Launcher(o);
+            string raw = o["raw"];
+            o.TryGetValue("staging", out string staging);
+            try
+            {
+                Native.Progress("Looking at the game", 0.01f);
+                string data = FindDataDir(raw);
+                if (data == null) throw new UserError("No <Name>_Data folder with globalgamemanagers found in the zip. Zip the game folder that contains <Name>.exe and <Name>_Data.");
+                string root = Path.GetDirectoryName(data);
+                if (File.Exists(Path.Combine(root, "GameAssembly.dll")) || Directory.Exists(Path.Combine(data, "il2cpp_data")))
+                    throw new UserError("This is an IL2CPP build (GameAssembly.dll): its C# code is compiled to Windows machine code and can't run here. Only Mono builds (with <Name>_Data/Managed/*.dll) work.");
+                if (!File.Exists(Path.Combine(data, "Managed", "Assembly-CSharp.dll")) && !Directory.GetFiles(Path.Combine(data, "Managed"), "*.dll").Any())
+                    throw new UserError("No managed assemblies in <Name>_Data/Managed.");
+                if (File.Exists(Path.Combine(data, "data.unity3d")))
+                    throw new UserError("This game packs its data into data.unity3d (compressed player data), which this launcher can't convert yet.");
+                var g = new GameInfo
+                {
+                    Product = Path.GetFileName(data).Substring(0, Path.GetFileName(data).Length - "_Data".Length),
+                    DataDir = data,
+                    Unity = UnityVersionOf(Path.Combine(data, "globalgamemanagers")),
+                };
+                g.Era = EraFor(g.Unity);
+                g.Id = Sanitize(g.Product);
+                Native.Log($"game '{g.Product}', Unity {g.Unity} (era {g.Era ?? "?"}), recipes: {Recipes.Names(g)}");
+                if (g.Era != "u2020")
+                    throw new UserError($"{g.Product} uses Unity {g.Unity}. This launcher has the Unity 2020.3 engine; games from Unity 2019.4 - 2020.3 work. Support for {(g.Era == "u2022" ? "2021/2022" : g.Era == "u6000" ? "Unity 6" : "this version")} is coming as a second engine.");
+
+                string gameDir = Path.Combine(L.Games, g.Id);
+                if (Directory.Exists(gameDir)) Directory.Delete(gameDir, true);
+                Directory.CreateDirectory(gameDir);
+                WriteInfo(gameDir, g, "converting", 0, null, null);
+
+                // keep the originals needed to re-patch later (small: assemblies + configs)
+                string orig = Path.Combine(gameDir, "orig");
+                Directory.CreateDirectory(orig);
+                Directory.Move(Path.Combine(data, "Managed"), Path.Combine(orig, "Managed"));
+                foreach (var f in new[] { "ScriptingAssemblies.json", "RuntimeInitializeOnLoads.json", "boot.config" })
+                    if (File.Exists(Path.Combine(data, f))) File.Copy(Path.Combine(data, f), Path.Combine(orig, f), true);
+                g.ManagedDir = Path.Combine(orig, "Managed");
+
+                string outData = Path.Combine(gameDir, "Data");
+                Directory.CreateDirectory(outData);
+                int warnings = 0;
+                var report = new List<string>();
+
+                // 1. assemblies
+                warnings += PatchAssemblies(L, g, outData, report, 0.02f, 0.10f);
+
+                // 2. player data
+                var conv = new DataConvert(L.Tpk, UnityVersionOf(Path.Combine(L.Data, "unity default resources")), new Shader2020());
+                conv.MeasureReference(Path.Combine(L.Data, "unity default resources"));
+                var files = DataConvert.PlayerFiles(data);
+                long totalBytes = files.Sum(f => Size(Path.Combine(data, f)) + Size(Path.Combine(data, f) + ".resS")), doneBytes = 0;
+                foreach (var f in files)
+                {
+                    string src = Path.Combine(data, f);
+                    long sz = Size(src) + Size(src + ".resS");
+                    float f0 = 0.12f + 0.83f * doneBytes / Math.Max(1, totalBytes), f1 = 0.12f + 0.83f * (doneBytes + sz) / Math.Max(1, totalBytes);
+                    Native.Progress($"Converting {f}", f0);
+                    var t0 = Stopwatch.StartNew();
+                    conv.ConvertFile(src, Path.Combine(outData, f), (msg, fr) => Native.Progress(msg, fr < 0 ? f0 : f0 + (f1 - f0) * fr));
+                    Native.Log($"{f}: {t0.Elapsed.TotalSeconds:F1} s (shaders {conv.ShaderCount}, textures {conv.TextureCount} so far)");
+                    // the unzipped copy is temporary: free the space as we go
+                    TryDelete(src); TryDelete(src + ".resS");
+                    doneBytes += sz;
+                }
+                warnings += conv.ShaderFailures + conv.Problems;
+                report.AddRange(conv.Report);
+
+                // 3. StreamingAssets -> Data/Raw (moved: same volume)
+                string sa = Path.Combine(data, "StreamingAssets");
+                if (Directory.Exists(sa))
+                {
+                    if (Directory.GetFiles(sa, "*.bundle", SearchOption.AllDirectories).Any())
+                    {
+                        report.Add("StreamingAssets has AssetBundles: they are not converted yet (Windows shaders/textures inside)");
+                        warnings++;
+                    }
+                    Directory.Move(sa, Path.Combine(outData, "Raw"));
+                }
+                // remaining audio streams that belong to no converted file
+                foreach (var res in Directory.GetFiles(data, "*.resource"))
+                    if (!File.Exists(Path.Combine(outData, Path.GetFileName(res)))) File.Move(res, Path.Combine(outData, Path.GetFileName(res)));
+
+                // 4. the iOS player's own files + runtime config
+                Native.Progress("Finishing", 0.96f);
+                InstallPlayerFiles(L, outData);
+                WriteRuntimeConfig(L, g, orig, outData);
+                File.WriteAllLines(Path.Combine(gameDir, "convert-report.txt"), report);
+                WriteInfo(gameDir, g, "ready", warnings, $"shaders {conv.ShaderCount} ({conv.ShaderFailures} with failed programs), textures {conv.TextureCount}", null);
+                Native.Log($"done: {conv.ShaderCount} shaders ({conv.ShaderFailures} with failed programs), {conv.TextureCount} textures, {warnings} warnings");
+                foreach (var r in report.Take(30)) Native.Log("  " + r);
+                Native.Progress("Done", 1);
+                return warnings > 0 ? 2 : 0;
+            }
+            catch (UserError e)
+            {
+                Native.Log(e.Message);
+                Native.Progress(e.Message, 1);
+                return 1;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(staging)) TryDeleteDir(staging);
+            }
+        }
+
+        static int Reconvert(string gameDir, Dictionary<string, string> o)
+        {
+            var L = new Launcher(o);
+            var info = File.Exists(Path.Combine(gameDir, "game.json")) ? Json.Parse(File.ReadAllText(Path.Combine(gameDir, "game.json"))) : null;
+            string orig = Path.Combine(gameDir, "orig");
+            if (!Directory.Exists(Path.Combine(orig, "Managed"))) { Native.Log("no original assemblies kept: import the zip again"); return 1; }
+            var g = new GameInfo
+            {
+                Product = Json.Str(info, "name") ?? Path.GetFileName(gameDir), Id = Path.GetFileName(gameDir),
+                Unity = Json.Str(info, "unity"), Era = Json.Str(info, "era"), ManagedDir = Path.Combine(orig, "Managed"),
+            };
+            string outData = Path.Combine(gameDir, "Data");
+            if (Directory.Exists(Path.Combine(outData, "Managed"))) Directory.Delete(Path.Combine(outData, "Managed"), true);
+            var report = new List<string>();
+            int warnings = PatchAssemblies(L, g, outData, report, 0.05f, 0.85f);
+            InstallPlayerFiles(L, outData);
+            WriteRuntimeConfig(L, g, orig, outData);
+            int dataWarnings = Json.Int(info, "data_problems");
+            WriteInfo(gameDir, g, File.Exists(Path.Combine(outData, "globalgamemanagers")) ? "ready" : "incomplete", warnings + dataWarnings, Json.Str(info, "note"), dataWarnings);
+            Native.Progress("Done", 1);
+            return warnings > 0 ? 2 : 0;
+        }
+
+        // diagnostics: one serialized file
+        static int ConvertOne(string src, string dst, Dictionary<string, string> o)
+        {
+            o["games"] = Path.GetDirectoryName(dst);
+            var L = new Launcher(o);
+            var conv = new DataConvert(L.Tpk, UnityVersionOf(Path.Combine(L.Data, "unity default resources")), new Shader2020());
+            conv.MeasureReference(Path.Combine(L.Data, "unity default resources"));
+            conv.ConvertFile(src, dst, (m, f) => Native.Log(m));
+            foreach (var r in conv.Report.Take(50)) Native.Log("  " + r);
+            Native.Log($"shaders {conv.ShaderCount} ({conv.ShaderFailures} with failures), textures {conv.TextureCount}, problems {conv.Problems}");
+            return 0;
+        }
+
+        static int PatchAssemblies(Launcher L, GameInfo g, string outData, List<string> report, float f0, float f1)
+        {
+            Native.Progress("Patching assemblies", f0);
+            var p = new Patcher(g, L.Runtime, L.Shim);
+            p.Run(g.ManagedDir, Path.Combine(outData, "Managed"), (m, fr) => Native.Progress(m, f0 + (f1 - f0) * fr));
+            report.AddRange(p.Notes.Take(100));
+            return p.Failures;
+        }
+
+        // unity default resources & co. come from the launcher's own (iOS) build
+        static void InstallPlayerFiles(Launcher L, string outData)
+        {
+            foreach (var f in new[] { "unity default resources", "boot.config" })
+                if (File.Exists(Path.Combine(L.Data, f))) File.Copy(Path.Combine(L.Data, f), Path.Combine(outData, f), true);
+            string subs = Path.Combine(L.Data, "UnitySubsystems");
+            if (Directory.Exists(subs)) CopyDir(subs, Path.Combine(outData, "UnitySubsystems"));
+            foreach (var f in new[] { "ForgeShim.dll", "ForgeTouch.dll" })
+                if (File.Exists(Path.Combine(L.Forge, f))) File.Copy(Path.Combine(L.Forge, f), Path.Combine(outData, "Managed", f), true);
+        }
+
+        static readonly string[] ForgeAssemblies = { "ForgeShim.dll", "ForgeTouch.dll" };
+
+        // ScriptingAssemblies.json: the game's list (minus assemblies neither the runtime nor the game provides) + Forge's.
+        // RuntimeInitializeOnLoads.json: the game's hooks + the touch layer's.
+        static void WriteRuntimeConfig(Launcher L, GameInfo g, string orig, string outData)
+        {
+            string managed = Path.Combine(outData, "Managed");
+            bool Exists(string dll) => File.Exists(Path.Combine(managed, dll)) || File.Exists(Path.Combine(L.Runtime, dll));
+            var names = new List<object>();
+            var types = new List<object>();
+            string saPath = Path.Combine(orig, "ScriptingAssemblies.json");
+            if (File.Exists(saPath))
+            {
+                var j = Json.Parse(File.ReadAllText(saPath));
+                var n = Json.Arr(Json.Get(j, "names"));
+                var t = Json.Arr(Json.Get(j, "types"));
+                for (int i = 0; i < n.Count; i++)
+                {
+                    var dll = (string)n[i];
+                    if (!Exists(dll) || ForgeAssemblies.Contains(dll)) continue;
+                    names.Add(dll);
+                    types.Add(i < t.Count ? t[i] : 16L);
+                }
+            }
+            else
+            {
+                foreach (var f in Directory.GetFiles(managed, "*.dll")) { names.Add(Path.GetFileName(f)); types.Add(16L); }
+            }
+            foreach (var f in ForgeAssemblies) { names.Add(f); types.Add(16L); }
+            File.WriteAllText(Path.Combine(outData, "ScriptingAssemblies.json"),
+                Json.Write(new Dictionary<string, object> { { "names", names }, { "types", types } }));
+
+            var root = new List<object>();
+            string riPath = Path.Combine(orig, "RuntimeInitializeOnLoads.json");
+            if (File.Exists(riPath))
+                foreach (var e in Json.Arr(Json.Get(Json.Parse(File.ReadAllText(riPath)), "root")))
+                {
+                    string asm = Json.Str(e, "assemblyName");
+                    if (asm != null && Exists(asm + ".dll")) root.Add(e);
+                }
+            root.Add(new Dictionary<string, object>
+            {
+                { "assemblyName", "ForgeTouch" }, { "nameSpace", "ForgeTouch" }, { "className", "Boot" }, { "methodName", "Early" },
+                { "loadTypes", 4L }, { "isUnityClass", false },
+            });
+            root.Add(new Dictionary<string, object>
+            {
+                { "assemblyName", "ForgeTouch" }, { "nameSpace", "ForgeTouch" }, { "className", "Boot" }, { "methodName", "Install" },
+                { "loadTypes", 1L }, { "isUnityClass", false },
+            });
+            File.WriteAllText(Path.Combine(outData, "RuntimeInitializeOnLoads.json"),
+                Json.Write(new Dictionary<string, object> { { "root", root } }));
+        }
+
+        static void WriteInfo(string gameDir, GameInfo g, string status, int problems, string note, int? dataProblems)
+        {
+            var d = new Dictionary<string, object>
+            {
+                { "id", g.Id }, { "name", g.Product }, { "unity", g.Unity }, { "era", g.Era }, { "status", status },
+                { "problems", (long)problems }, { "converter", (long)ConverterVersion }, { "date", DateTime.Now.ToString("yyyy-MM-dd HH:mm") },
+            };
+            if (note != null) d["note"] = note;
+            d["data_problems"] = (long)(dataProblems ?? problems);
+            File.WriteAllText(Path.Combine(gameDir, "game.json"), Json.Write(d));
+        }
+
+        static long Size(string p) => File.Exists(p) ? new FileInfo(p).Length : 0;
+        static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
+        static void TryDeleteDir(string p) { try { if (Directory.Exists(p)) Directory.Delete(p, true); } catch { } }
+
+        static void CopyDir(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (var f in Directory.GetFiles(src)) File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+            foreach (var d in Directory.GetDirectories(src)) CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
+        }
+
+        sealed class UserError : Exception { public UserError(string m) : base(m) { } }
+    }
+}

@@ -49,7 +49,17 @@ namespace ForgeTouch
         }
 
         // ---- persistence: Documents/forge-layout.json, else the game's default (StreamingAssets), else built-in
-        public static string UserPath => Path.Combine(Application.persistentDataPath, "forge-layout.json");
+        public static string UserPath
+        {
+            get
+            {
+                // Forge launcher: one layout per game, next to its saves
+                string root = System.Environment.GetEnvironmentVariable("FORGE_DATA_ROOT");
+                if (!string.IsNullOrEmpty(root))
+                    return Path.Combine(Application.persistentDataPath, "Forge", "Saves", Path.GetFileName(root.TrimEnd('/')), "forge-layout.json");
+                return Path.Combine(Application.persistentDataPath, "forge-layout.json");
+            }
+        }
         public static string GamePath => Path.Combine(Application.streamingAssetsPath, "forge-layout.json");
 
         public static Layout Load()

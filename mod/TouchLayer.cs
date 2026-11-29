@@ -34,7 +34,13 @@ namespace ForgeTouch
             public bool pointer;          // menu-mode pointer finger
             public bool editDrag;
             public Vector2 grabOffset;
+            public bool gesture;          // part of a two-finger gesture: no click on release
         }
+
+        // two free fingers (menu mode): pinch = mouse wheel, drag = middle-button drag, quick tap = right click
+        bool twoFinger;
+        float twoStartTime, twoPrevDist, twoMoved;
+        Vector2 twoPrevCenter;
         readonly Dictionary<int, Finger> fingers = new Dictionary<int, Finger>();
         readonly HashSet<string> toggled = new HashSet<string>();
         readonly Dictionary<int, Vector2> stickVec = new Dictionary<int, Vector2>();
@@ -101,6 +107,47 @@ namespace ForgeTouch
                 if (area < bestArea) { best = i; bestArea = area; }
             }
             return best;
+        }
+
+        void TwoFingerGesture()
+        {
+            var ptrs = new List<(Finger f, Vector2 pos)>();
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                var t = Input.GetTouch(i);
+                if (fingers.TryGetValue(t.fingerId, out var f) && f.pointer) ptrs.Add((f, t.position));
+            }
+            if (ptrs.Count == 2)
+            {
+                Vector2 c = (ptrs[0].pos + ptrs[1].pos) / 2;
+                float dist = (ptrs[0].pos - ptrs[1].pos).magnitude;
+                if (!twoFinger)
+                {
+                    twoFinger = true;
+                    twoStartTime = Time.unscaledTime;
+                    twoPrevDist = dist;
+                    twoPrevCenter = c;
+                    twoMoved = 0;
+                }
+                foreach (var p in ptrs) p.f.gesture = true;
+                float dd = dist - twoPrevDist;
+                Vector2 dc = c - twoPrevCenter;
+                twoMoved += Mathf.Abs(dd) + dc.magnitude;
+                twoPrevDist = dist;
+                twoPrevCenter = c;
+                mouseHeld[0] = false;
+                VInput.VMousePosition = new Vector3(c.x, c.y, 0);
+                if (Mathf.Abs(dd) > 0.5f) VInput.VScroll += new Vector2(0, dd / (Screen.dpi > 0 ? Screen.dpi * 0.15f : 40f));
+                if (twoMoved > 12f) mouseHeld[2] = true;      // pan: middle-button drag at the centroid
+            }
+            else if (twoFinger && ptrs.Count < 2)
+            {
+                twoFinger = false;
+                if (twoMoved <= 12f && Time.unscaledTime - twoStartTime < 0.35f) VInput.TapMouseButton(1);   // two-finger tap
+                foreach (var p in ptrs) p.f.gesture = true;   // the finger still down doesn't become a click
+            }
+            else if (ptrs.Count == 1 && ptrs[0].f.gesture)
+                mouseHeld[0] = false;                           // leftover finger of a gesture: no drag until lifted
         }
 
         // ---- per frame ----------------------------------------------------------------------------
@@ -185,10 +232,11 @@ namespace ForgeTouch
                 {
                     if (fi.control >= 0) stickVec.Remove(fi.control);
                     // a tap that began and ended within one frame still gets one frame of button-down
-                    if (fi.pointer) { mouseHeld[0] = false; VInput.TapMouseButton(0); }
+                    if (fi.pointer && !fi.gesture) { mouseHeld[0] = false; VInput.TapMouseButton(0); }
                     fingers.Remove(t.fingerId);
                 }
             }
+            if (!editing && !uiTouch) TwoFingerGesture();
 
             if (!editing)
             {

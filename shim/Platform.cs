@@ -19,6 +19,10 @@ namespace ForgeShim
             Debug.LogWarning("[Forge] Process.Start blocked");
             return null;
         }
+        public static Process ProcessStart(ProcessStartInfo info) => ProcessStart(info?.FileName);
+        public static Process ProcessStart(string file, string args) => ProcessStart(file);
+        /// instance Process.Start(): nothing is started
+        public static bool ProcessStartInstance(Process p) { ProcessStart(p?.StartInfo?.FileName); return false; }
 
         // ---- window / resolution: the iPhone screen is always fullscreen ---------------------------
         /// Desktop games re-apply their window resolution; on iOS that would fight the render scale.

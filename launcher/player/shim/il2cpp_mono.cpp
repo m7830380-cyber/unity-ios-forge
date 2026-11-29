@@ -127,7 +127,7 @@ static std::vector<std::pair<std::string, const void *>> g_pending_icalls;
 static pthread_mutex_t g_icall_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_argc;
 static char **g_argv;
-static std::string g_runtime_dir, g_game_managed, g_etc_dir;
+static std::string g_runtime_dir, g_game_managed, g_etc_dir, g_forge_dir;
 
 static inline MonoDomain *
 D ()
@@ -217,27 +217,39 @@ API void il2cpp_add_internal_call (const char *name, const void *method)
 	pthread_mutex_unlock (&g_icall_lock);
 }
 
-API int il2cpp_init (const char *domain_name)
+// Mono comes up once per process: either for the importer (forge_convert_run, before Unity starts) or for the
+// game (il2cpp_init). The second caller reuses the domain; the assembly search path is updated for the game.
+extern "C" void forge_native_register (void);
+
+static std::string
+bundle_dir (void)
 {
-	if (g_inited)
-		return 1;
 	char exe [2048];
 	uint32_t n = sizeof (exe);
 	_NSGetExecutablePath (exe, &n);
-	std::string bundle = dir_of (exe);
-	// launcher-provided runtime: Mono class libraries + iOS UnityEngine modules; game assemblies from the data dir
+	return dir_of (exe);
+}
+
+static void
+set_search_path (void)
+{
+	std::string path = g_runtime_dir + ":" + g_forge_dir;
+	if (!g_game_managed.empty ())
+		path = g_runtime_dir + ":" + g_game_managed + ":" + g_forge_dir;
+	mono_set_assemblies_path (path.c_str ());
+}
+
+static bool
+mono_ensure (const char *domain_name)
+{
+	if (g_inited)
+		return true;
+	std::string bundle = bundle_dir ();
+	// launcher-provided runtime: Mono class libraries + iOS UnityEngine modules; Forge's own managed code
+	// (importer, touch layer); game assemblies from the data dir
 	g_runtime_dir = bundle + "/MonoRuntime/Managed";
 	g_etc_dir = bundle + "/MonoRuntime/etc";
-	// Unity passes <data>/Managed to il2cpp_set_data_dir; UnityDataBundleDir() is the folder that CONTAINS Data/
-	if (const char *env = getenv ("FORGE_GAME_MANAGED"))
-		g_game_managed = env;
-	else if (!g_data_dir_arg.empty ())
-		g_game_managed = g_data_dir_arg;
-	else {
-		const char *root = UnityDataBundleDir ();
-		g_game_managed = std::string (root ? root : bundle.c_str ()) + "/Data/Managed";
-	}
-	flog ("il2cpp_init(%s) runtime=%s game=%s", domain_name ? domain_name : "-", g_runtime_dir.c_str (), g_game_managed.c_str ());
+	g_forge_dir = bundle + "/MonoRuntime/Forge";
 
 	mono_trace_set_log_handler (mono_log_cb, NULL);
 	mono_trace_set_print_handler (mono_print_cb);
@@ -245,9 +257,8 @@ API int il2cpp_init (const char *domain_name)
 	if (getenv ("FORGE_MONO_TRACE"))
 		mono_trace_set_level_string ("debug");
 
-	std::string path = g_runtime_dir + ":" + g_game_managed;
 	mono_set_dirs (g_runtime_dir.c_str (), g_etc_dir.c_str ());
-	mono_set_assemblies_path (path.c_str ());
+	set_search_path ();
 	mono_config_parse (NULL);
 
 	struct timespec t0, t1;
@@ -256,10 +267,11 @@ API int il2cpp_init (const char *domain_name)
 	clock_gettime (CLOCK_MONOTONIC, &t1);
 	if (!g_domain) {
 		flog ("mono_jit_init failed");
-		return 0;
+		return false;
 	}
 	if (g_argc > 0)
 		mono_runtime_set_main_args (g_argc, g_argv);
+	forge_native_register ();
 
 	pthread_mutex_lock (&g_icall_lock);
 	g_inited = true;
@@ -275,7 +287,102 @@ API int il2cpp_init (const char *domain_name)
 	pthread_t th;
 	pthread_create (&th, NULL, guard_thread, NULL);
 	pthread_detach (th);
+	return true;
+}
+
+static bool g_unity_inited;
+
+API int il2cpp_init (const char *domain_name)
+{
+	if (g_unity_inited)
+		return 1;
+	std::string bundle = bundle_dir ();
+	// Unity passes <data>/Managed to il2cpp_set_data_dir; UnityDataBundleDir() is the folder that CONTAINS Data/
+	if (const char *env = getenv ("FORGE_GAME_MANAGED"))
+		g_game_managed = env;
+	else if (!g_data_dir_arg.empty ())
+		g_game_managed = g_data_dir_arg;
+	else {
+		const char *root = UnityDataBundleDir ();
+		g_game_managed = std::string (root ? root : bundle.c_str ()) + "/Data/Managed";
+	}
+	bool reuse = g_inited;
+	if (!mono_ensure (domain_name))
+		return 0;
+	set_search_path ();
+	if (reuse)
+		mono_thread_attach (g_domain);
+	flog ("il2cpp_init(%s) runtime=%s game=%s%s", domain_name ? domain_name : "-", g_runtime_dir.c_str (), g_game_managed.c_str (),
+	      reuse ? " (mono already up: importer ran first)" : "");
+	g_unity_inited = true;
 	return 1;
+}
+
+// ------------------------------------------------------------------ importer entry (called by the launcher UI)
+// Boots Mono on the calling thread if needed; must first be called on the main thread (forge_mono_boot).
+API int forge_mono_boot (void)
+{
+	return mono_ensure ("Forge") ? 1 : 0;
+}
+
+// Runs ForgeConvert.dll: Forge.Convert.Entry.Run(string[] args) -> int, in its own AppDomain that is unloaded
+// afterwards, so the importer's assemblies (Cecil, AssetsTools) never meet the game's. Any thread (attached here).
+static pthread_mutex_t g_convert_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int
+convert_in (MonoDomain *dom, int argc, const char **argv)
+{
+	std::string dll = g_forge_dir + "/ForgeConvert.dll";
+	MonoAssembly *a = mono_domain_assembly_open (dom, dll.c_str ());
+	if (!a) {
+		flog ("cannot load %s", dll.c_str ());
+		return -101;
+	}
+	MonoImage *img = mono_assembly_get_image (a);
+	MonoClass *k = mono_class_from_name (img, "Forge.Convert", "Entry");
+	MonoMethod *m = k ? mono_class_get_method_from_name (k, "Run", 1) : NULL;
+	if (!m) {
+		flog ("Forge.Convert.Entry.Run missing");
+		return -102;
+	}
+	MonoArray *arr = mono_array_new (dom, mono_get_string_class (), (uintptr_t) argc);
+	for (int i = 0; i < argc; i++)
+		mono_array_setref (arr, i, mono_string_new (dom, argv [i]));
+	void *args [1] = { arr };
+	MonoObject *exc = NULL;
+	MonoObject *ret = mono_runtime_invoke (m, NULL, args, &exc);
+	if (exc) {
+		MonoString *s = mono_object_to_string (exc, NULL);
+		char *u = s ? mono_string_to_utf8 (s) : NULL;
+		flog ("importer exception: %s", u ? u : "?");
+		if (u)
+			mono_free (u);
+		return -103;
+	}
+	return ret ? *(int *) mono_object_unbox (ret) : -104;
+}
+
+API int forge_convert_run (int argc, const char **argv)
+{
+	if (!mono_ensure ("Forge"))
+		return -100;
+	pthread_mutex_lock (&g_convert_lock);
+	mono_thread_attach (g_domain);
+	MonoDomain *child = mono_domain_create_appdomain ((char *) "ForgeImport", NULL);
+	int rc;
+	if (!child) {
+		flog ("importer: no AppDomain, running in the root domain");
+		rc = convert_in (g_domain, argc, argv);
+	} else {
+		mono_domain_set (child, 0);
+		rc = convert_in (child, argc, argv);
+		mono_domain_set (g_domain, 0);
+		mono_domain_unload (child);
+		mono_gc_collect (mono_gc_max_generation ());
+	}
+	pthread_mutex_unlock (&g_convert_lock);
+	flog ("importer finished: %d", rc);
+	return rc;
 }
 
 API void il2cpp_shutdown () { flog ("il2cpp_shutdown"); }
