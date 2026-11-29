@@ -5,7 +5,7 @@ OUT=${1:?out dir}; HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
 SDK=$(xcrun -sdk iphoneos --show-sdk-path)
 W=$(mktemp -d)
 xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" -fobjc-arc -O1 \
-  -framework UIKit -framework Foundation "$HERE/main.m" -o "$W/JITProbe"
+  -framework UIKit -framework Foundation -framework CoreGraphics "$HERE/main.m" -o "$W/JITProbe"
 build() { # name bundle-id entitlements-xml
   local APP="$W/$1/Payload/JITProbe.app"; mkdir -p "$APP"; cp "$W/JITProbe" "$APP/JITProbe"
   cat > "$APP/Info.plist" <<PL

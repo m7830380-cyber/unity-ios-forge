@@ -171,7 +171,7 @@ static NSString *probe(void) {
 @end
 
 @interface AD : UIResponder <UIApplicationDelegate>
-@property (strong) UIWindow *window;
+@property (nonatomic, strong) UIWindow *window;
 @end
 @implementation AD
 - (BOOL)application:(UIApplication *)a didFinishLaunchingWithOptions:(NSDictionary *)o {
