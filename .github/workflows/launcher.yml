@@ -142,6 +142,7 @@ jobs:
           grep -rl -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig" | xargs -r echo "mno-thumb in:" || true
           grep -rl -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig" | xargs -r sed -i '' -e 's/-mno-thumb//g' || true
           ! grep -rq -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig"
+          ci/full_icalls.sh xcode
           M=xcode/Libraries/ForgeMono
           xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC \
             -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
