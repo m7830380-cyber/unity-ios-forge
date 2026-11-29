@@ -32,7 +32,7 @@ jobs:
         run: |
           SDK=$(xcrun -sdk iphoneos --show-sdk-path)
           CC_="$(xcrun -sdk iphoneos -f clang)"
-          FL="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -DHOST_IOS -DDISABLE_PROCESS_HANDLING=1 -D_XOPEN_SOURCE -DHAVE_LARGE_FILE_SUPPORT=1 -fexceptions -O2 -g -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=incompatible-pointer-types -Wno-deprecated-declarations"
+          FL="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -DHOST_IOS -DDISABLE_PROCESS_HANDLING=1 -D_XOPEN_SOURCE -D_DARWIN_C_SOURCE -DHAVE_LARGE_FILE_SUPPORT=1 -fexceptions -O2 -g -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=incompatible-pointer-types -Wno-deprecated-declarations"
           export CC="$CC_" CXX="$(xcrun -sdk iphoneos -f clang++)" CFLAGS="$FL" CXXFLAGS="$FL" CPPFLAGS="$FL" \
                  LDFLAGS="-arch arm64 -isysroot $SDK -framework CoreFoundation -lobjc -lc++"
           NOCONFIGURE=1 ./autogen.sh >/dev/null
