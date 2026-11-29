@@ -234,6 +234,9 @@ jobs:
             echo "dereferencing links in ${T##*/}: $(find "$T" -type l | head -n 3 | xargs -n1 readlink | tr '\n' ' ')"
             cp -RL "$T" "$T.real" && rm -rf "$T" && mv "$T.real" "$T"
           done
+          # pre-link the GameAssembly buildstate dir (2023.2: something fills it with a real dir, so its ln -sF fails)
+          BS="$RUNNER_TEMP/dd/Build/Intermediates.noindex/Unity-iPhone.build/Release-iphoneos/artifacts/arm64/buildstate"
+          mkdir -p "$BS"; ln -sfn "$PWD/Il2CppOutputProject" "$BS/Il2CppOutputProject"; ln -sfn "$PWD/Libraries" "$BS/Libraries"
           set +e
           xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
             -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/dd" \
@@ -241,6 +244,7 @@ jobs:
             ENABLE_BITCODE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
           rc=$?
           [ $rc = 0 ] || for f in $(grep -l "il2cpp" "$RUNNER_TEMP"/dd/Build/Intermediates.noindex/Unity-iPhone.build/*/GameAssembly.build/Script-*.sh 2>/dev/null); do echo "---- ${f##*/}"; sed -n 1,40p "$f" | cut -c1-200 >> "$RUNNER_TEMP/xcodebuild.log"; done
+          [ $rc = 0 ] || { echo "buildstate: $(ls -la "$BS" | awk 'NR>3{print substr($1,1,1) $(NF-2) $(NF-1) $NF}' | tr '\n' ' ')"; echo "bs il2cpp: $(ls "$BS/Il2CppOutputProject/IL2CPP/build/deploy_arm64" 2>&1 | grep -i il2cpp | tr '\n' ' ')"; }
           grep -E "error:|Undefined symbol|duplicate symbol|\*\* BUILD" "$RUNNER_TEMP/xcodebuild.log" | sort -u | cut -c1-240 | head -n 80
           grep -q "Undefined symbols" "$RUNNER_TEMP/xcodebuild.log" && { echo "---- undefined:"; grep -E '^  "_' "$RUNNER_TEMP/xcodebuild.log" | cut -d'"' -f2 | sort -u | head -300 | tr '\n' ' '; echo; }
           exit $rc
