@@ -60,9 +60,18 @@ void mono_unity_gc_handles_foreach_get_target (void (*cb) (void *, void *), void
 void mono_unity_gc_set_mode (int mode);
 void mono_unity_install_unitytls_interface (void *callbacks);
 uint32_t mono_unity_allocation_granularity (void);
+#if !FORGE_MONO_NEW
 void *mono_unity_liveness_calculation_begin (MonoClass *filter, guint max_count, void (*cb) (void **, int, void *),
                                              void *ud, void (*on_start) (void), void (*on_stop) (void));
 void mono_unity_liveness_calculation_end (void *state);
+#else
+// 2021+ Mono splits begin/end into allocate/stop-world/finalize/start-world/free
+void *mono_unity_liveness_allocate_struct (MonoClass *filter, guint max_count, void (*cb) (void **, int, void *), void *ud, void *(*realloc_cb) (void *, uint32_t, void *));
+void mono_unity_liveness_stop_gc_world (void);
+void mono_unity_liveness_start_gc_world (void);
+void mono_unity_liveness_finalize (void *state);
+void mono_unity_liveness_free_struct (void *state);
+#endif
 void mono_unity_liveness_calculation_from_root (MonoObject *root, void *state);
 void mono_unity_liveness_calculation_from_statics (void *state);
 void mono_gc_wbarrier_set_field (MonoObject *obj, void *field_ptr, MonoObject *value);
@@ -742,12 +751,25 @@ API MonoObject *il2cpp_gchandle_get_target (uint32_t h) { return mono_gchandle_g
 API void il2cpp_gchandle_free (uint32_t h) { mono_gchandle_free (h); }
 API void il2cpp_gchandle_foreach_get_target (void (*cb) (void *, void *), void *ud) { mono_unity_gc_handles_foreach_get_target (cb, ud); }
 
+#if !FORGE_MONO_NEW
 API void *il2cpp_unity_liveness_calculation_begin (MonoClass *filter, int max, void (*cb) (void **, int, void *), void *ud,
                                                   void (*on_start) (void), void (*on_stop) (void))
 {
 	return mono_unity_liveness_calculation_begin (K (filter), (guint) max, cb, ud, on_start, on_stop);
 }
 API void il2cpp_unity_liveness_calculation_end (void *s) { mono_unity_liveness_calculation_end (s); }
+#else
+API void *il2cpp_unity_liveness_allocate_struct (MonoClass *filter, int max, void (*cb) (void **, int, void *), void *ud,
+                                                void *(*realloc_cb) (void *, uint32_t, void *))
+{
+	return mono_unity_liveness_allocate_struct (K (filter), (guint) max, cb, ud, realloc_cb);
+}
+API void il2cpp_unity_liveness_finalize (void *s) { mono_unity_liveness_finalize (s); }
+API void il2cpp_unity_liveness_free_struct (void *s) { mono_unity_liveness_free_struct (s); }
+// the player calls the generated codegen registration; under Mono there is nothing to register
+static void forge_no_codegen () {}
+extern "C" void (*g_CodegenRegistration) () = forge_no_codegen;
+#endif
 API void il2cpp_unity_liveness_calculation_from_root (MonoObject *root, void *s) { mono_unity_liveness_calculation_from_root (root, s); }
 API void il2cpp_unity_liveness_calculation_from_statics (void *s) { mono_unity_liveness_calculation_from_statics (s); }
 

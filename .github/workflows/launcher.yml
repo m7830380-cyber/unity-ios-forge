@@ -90,9 +90,9 @@ jobs:
           UM=$(find /Applications/Unity -type d -path "*iOSSupport/Variations/il2cpp/Releasearm64_managed" | head -n 1)
           [ -n "$UM" ] || { echo "iOS managed UnityEngine dir not found"; exit 1; }
           OUT="$RUNNER_TEMP/forge-managed"; mkdir -p "$OUT"
-          dotnet build shim/ForgeShim.csproj -c Release -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's#^.*/##; s/ \[.*//' | sort -u | head -n 25; exit 1; }
-          dotnet build mod/ForgeTouch.csproj -c Release -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's#^.*/##; s/ \[.*//' | sort -u | head -n 25; exit 1; }
-          dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b/convert" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's#^.*/##; s/ \[.*//' | sort -u | head -n 25; exit 1; }
+          dotnet build shim/ForgeShim.csproj -c Release -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          dotnet build mod/ForgeTouch.csproj -c Release -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b/convert" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           cp "$RUNNER_TEMP/b/shim/ForgeShim.dll" "$RUNNER_TEMP/b/mod/ForgeTouch.dll" "$OUT/"
           cp "$RUNNER_TEMP"/b/convert/ForgeConvert.dll "$RUNNER_TEMP"/b/convert/Mono.Cecil.dll "$RUNNER_TEMP"/b/convert/AssetsTools.NET.dll "$OUT/"
           curl -fsSL --retry 3 -o "$OUT/classdata.tpk" "https://raw.githubusercontent.com/nesrak1/UABEA/057e2f6ae67ebc94a38faca9f946f8577162fa99/ReleaseFiles/classdata.tpk"
@@ -167,7 +167,7 @@ jobs:
           ! grep -rq -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig"
           ci/full_icalls.sh xcode
           M=xcode/Libraries/ForgeMono
-          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC \
+          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC -DFORGE_MONO_NEW=$([ "$ENGINE_LINE" = 2020.3 ] && echo 0 || echo 1) \
             -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
           xcrun -sdk iphoneos libtool -static -o "$M/libforgeshim.a" "$RUNNER_TEMP/il2cpp_mono.o"
           nm -gU "$M/libforgeshim.a" | grep -c " _il2cpp_" | xargs echo "shim il2cpp exports:"
