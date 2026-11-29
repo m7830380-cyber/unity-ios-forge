@@ -279,6 +279,13 @@ mono_ensure (const char *domain_name)
 	mono_set_dirs (g_runtime_dir.c_str (), g_etc_dir.c_str ());
 	set_search_path ();
 	mono_config_parse (NULL);
+#if FORGE_MONO_NEW
+	// etc/mono/config maps System.Native to $mono_libdir/libmono-native.dylib; on iOS it is linked into this image.
+	// Global dllmap entries are prepended, so these win over the config's.
+	mono_dllmap_insert (NULL, "libmono-native", NULL, "__Internal", NULL);
+	mono_dllmap_insert (NULL, "System.Native", NULL, "__Internal", NULL);
+	mono_dllmap_insert (NULL, "libSystem.Native", NULL, "__Internal", NULL);
+#endif
 
 	struct timespec t0, t1;
 	clock_gettime (CLOCK_MONOTONIC, &t0);

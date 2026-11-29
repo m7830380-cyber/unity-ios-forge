@@ -148,6 +148,10 @@ public static class LauncherBuild
         string monoOut = Path.Combine(path, "Libraries", "ForgeMono");
         Directory.CreateDirectory(monoOut);
         File.Copy(Path.Combine(monoDir, "lib", "libmonobdwgc-2.0.a"), Path.Combine(monoOut, "libmonobdwgc-2.0.a"), true);
+        string monoNative = Path.Combine(monoDir, "lib", "libmono-native.a");
+        bool hasNative = File.Exists(monoNative);
+        if (hasNative) File.Copy(monoNative, Path.Combine(monoOut, "libmono-native.a"), true);
+        Log("libmono-native: " + (hasNative ? "linked" : "not in this Mono (2020.3)"));
         CopyDir(Path.Combine(monoDir, "include", "mono-2.0"), Path.Combine(monoOut, "include"));
         File.Copy(shim, Path.Combine(monoOut, "il2cpp_mono.cpp"), true);
 
@@ -162,6 +166,14 @@ public static class LauncherBuild
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgenative.a");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmonobdwgc-2.0.a");
+        if (hasNative)
+        {
+            // loaded by name (dlsym) only, so nothing references it: force_load keeps every SystemNative_* export
+            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
+            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmono-native.a");
+            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-framework");
+            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "GSS");
+        }
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-liconv");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lz");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lc++");
