@@ -119,6 +119,19 @@ namespace Forge.Convert
                     if (st.Fail > 0) { ShaderFailures++; Note($"shader {sname}: ok {st.Ok}, failed {st.Fail}, dropped {st.Dropped}, instancing {st.Instancing}"); foreach (var m in st.Msgs.Take(3)) Note("  " + m); }
                 }
 
+                // ---- PlayerSettings: the launcher app is landscape-only; desktop settings may allow portrait autorotation
+                foreach (var info in file.GetAssetsOfType(AssetClassID.PlayerSettings))
+                {
+                    var bf = am.GetBaseField(inst, info);
+                    At.TrySet(bf, "defaultScreenOrientation", 4);          // auto rotation (within the allowed ones)
+                    At.TrySet(bf, "allowedAutorotateToPortrait", 0);
+                    At.TrySet(bf, "allowedAutorotateToPortraitUpsideDown", 0);
+                    At.TrySet(bf, "allowedAutorotateToLandscapeRight", 1);
+                    At.TrySet(bf, "allowedAutorotateToLandscapeLeft", 1);
+                    At.TrySet(bf, "useOSAutorotation", 1);
+                    Commit(info, bf);
+                }
+
                 // ---- textures + streamed data
                 Directory.CreateDirectory(Path.GetDirectoryName(dst));
                 bool rebuilt = RebuildStreamed(am, inst, src, dst, progress);
