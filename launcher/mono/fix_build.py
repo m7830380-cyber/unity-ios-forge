@@ -28,3 +28,5 @@ if os.environ.get('MONO_LINE', '2020.3') != '2020.3':
         i = s.index('\nAC_SUBST(CFLAGS)\n')
         s = s[:i] + '\n# forge: no -Werror\nCFLAGS="$CFLAGS -Wno-error"\nCXXFLAGS="$CXXFLAGS -Wno-error"\n' + s[i:]
         p.write_text(s); print("fixed configure.ac (-Wno-error)")
+    # asl(3) is deprecated on iOS (an error with these branches' flags): use the os_log path watchOS uses
+    sub('mono/utils/mono-log-darwin.c', '|| defined(HOST_MACCAT)\n', '|| defined(HOST_MACCAT) || defined(HOST_IOS) /* forge */\n')
