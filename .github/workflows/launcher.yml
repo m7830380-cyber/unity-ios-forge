@@ -5,24 +5,41 @@ name: Launcher player
 # CoreTrust-signed for loading from Documents, goes to release `engines` as engine-<line>.zip (Unity engines tab).
 on:
   workflow_dispatch:
+    inputs:
+      engines:
+        description: 'Engine packs to build, JSON list of Unity lines (2020.3 = also the IPA)'
+        default: '["2020.3"]'
   push:
     paths: [launcher/player/**, launcher/convert/**, launcher/native/**, shim/**, mod/**, ci/full_icalls.sh, .github/workflows/launcher.yml]
 permissions:
   contents: read
 concurrency:
-  group: launcher
+  group: launcher-${{ github.event_name == 'workflow_dispatch' && inputs.engines || 'push' }}
   cancel-in-progress: true
 env:
   PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
-  UNITY_WANT: 2020.3.48f1
-  ENGINE_LINE: "2020.3"
-  ENGINE_ACCEPTS: "2019.4 2020.1 2020.2 2020.3"
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.engines || '["2020.3"]') }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Engine
+        run: |
+          L="${{ matrix.line }}"
+          if [ "$L" = 2020.3 ]; then
+            # the built-in engine (in the IPA): pinned player, also runs 2019.4-2020.2 data
+            printf 'UNITY_WANT=2020.3.48f1\nENGINE_ACCEPTS=2019.4 2020.1 2020.2 2020.3\nMONO_RELEASE=mono-ios\nBUILD_IPA=1\n' >> "$GITHUB_ENV"
+          else
+            # newest public patch of the line (resolve_unity falls back to it)
+            printf 'UNITY_WANT=%s\nENGINE_ACCEPTS=%s\nMONO_RELEASE=mono-ios-%s\nBUILD_IPA=0\n' "$L" "$L" "$L" >> "$GITHUB_ENV"
+          fi
+          echo "ENGINE_LINE=$L" >> "$GITHUB_ENV"
 
       - name: Resolve Unity
         id: unity
@@ -89,7 +106,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download mono-ios -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/m"
+          gh release download "$MONO_RELEASE" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/m"
           tar xzf "$RUNNER_TEMP"/m/*.tar.gz -C "$RUNNER_TEMP"
           ls "$RUNNER_TEMP/mono-ios/lib"
 
@@ -181,7 +198,7 @@ jobs:
             ENABLE_BITCODE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
           rc=$?
           grep -E "error:|Undefined symbol|duplicate symbol|\*\* BUILD" "$RUNNER_TEMP/xcodebuild.log" | sort -u | cut -c1-240 | head -n 80
-          grep -A3 "Undefined symbols" "$RUNNER_TEMP/xcodebuild.log" | head -40
+          grep -q "Undefined symbols" "$RUNNER_TEMP/xcodebuild.log" && { echo "---- undefined:"; grep -E '^  "_' "$RUNNER_TEMP/xcodebuild.log" | cut -d'"' -f2 | sort -u | head -300 | tr '\n' ' '; echo; }
           exit $rc
 
       - name: Fakesign + IPA
@@ -233,11 +250,13 @@ jobs:
         run: |
           set -euo pipefail
           NOTES="Forge launcher: import Windows Unity (Mono, 2019.4-2020.3) game zips and play them, converted on the phone. Unity ${{ steps.unity.outputs.unity_version }} iOS player on Mono JIT via the il2cpp shim. forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Install with TrollStore, open with JIT."
-          gh release view launcher --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
-            gh release create launcher --title "Forge launcher" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
-          gh release edit launcher --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null
-          gh release upload launcher "$RUNNER_TEMP/ForgeLauncher.tipa" --clobber --repo "$PRIVATE_REPO"
-          echo "published"
+          if [ "$BUILD_IPA" = 1 ]; then
+            gh release view launcher --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+              gh release create launcher --title "Forge launcher" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+            gh release edit launcher --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null
+            gh release upload launcher "$RUNNER_TEMP/ForgeLauncher.tipa" --clobber --repo "$PRIVATE_REPO"
+            echo "published"
+          fi
           if [ -n "${{ steps.pack.outputs.zip }}" ]; then
             gh release view engines --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
               gh release create engines --title "Forge engines" --notes "Unity engines for the Forge launcher (Unity engines tab). engine-<line>.zip" --prerelease --repo "$PRIVATE_REPO" >/dev/null
@@ -256,7 +275,7 @@ jobs:
           cd "$RUNNER_TEMP"; mkdir -p logs
           cp unity.log xcodebuild.log logs/ 2>/dev/null
           [ -n "$(ls logs)" ] || exit 0
-          zip -qr launcher-logs.zip logs
+          zip -qr "launcher-logs-$ENGINE_LINE.zip" logs
           gh release view launcher-logs --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
             gh release create launcher-logs --title "launcher build logs" --notes "unity + xcodebuild logs of the last launcher build" --prerelease --repo "$PRIVATE_REPO" >/dev/null
-          gh release upload launcher-logs launcher-logs.zip --clobber --repo "$PRIVATE_REPO"
+          gh release upload launcher-logs "launcher-logs-$ENGINE_LINE.zip" --clobber --repo "$PRIVATE_REPO"

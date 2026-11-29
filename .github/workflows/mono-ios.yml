@@ -1,19 +1,27 @@
 name: Mono iOS (JIT)
-# Builds Unity's Mono fork (the runtime Unity 2020.3 Mono games ship with) for iOS arm64 with the JIT
-# enabled and the W^X page-flip patch (launcher/mono/patch_wx.py). Open-source output only.
+# Builds Unity's Mono fork (branch unity-<line>-mbe: the runtime that line's Mono games ship with) for iOS arm64
+# with the JIT enabled and the W^X page-flip patch (launcher/mono/patch_wx.py). One release per line:
+# mono-ios (2020.3, pinned) and mono-ios-<line>. Open-source output only.
 on:
   workflow_dispatch:
+    inputs:
+      lines:
+        description: 'Unity lines, JSON list'
+        default: '["2021.3","2022.3","2023.2","6000.0","6000.1","6000.2","6000.3","6000.4"]'
   push:
     paths: [launcher/mono/**, .github/workflows/mono-ios.yml]
 permissions:
   contents: write
 env:
   MONO_REPO: https://github.com/Unity-Technologies/mono.git
-  MONO_SHA: cd43bde125114470b0199699e8d348615186c1c1   # unity-2020.3-mbe
 jobs:
   mono:
     runs-on: macos-15
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.lines || '["2020.3"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -22,7 +30,10 @@ jobs:
         run: |
           git init -q umono && cd umono
           git remote add origin "$MONO_REPO"
-          git fetch -q --depth 1 origin "$MONO_SHA" && git checkout -q FETCH_HEAD
+          # 2020.3 stays on the commit the launcher was verified with; other lines: branch head
+          if [ "${{ matrix.line }}" = 2020.3 ]; then REF=cd43bde125114470b0199699e8d348615186c1c1; else REF="unity-${{ matrix.line }}-mbe"; fi
+          git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD
+          echo "MONO_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           git -c url.https://.insteadof=git:// submodule update -q --init --depth 1 --recursive external/bdwgc
           printf '#!/bin/sh\n' > scripts/update_submodules.sh
           python3 "$GITHUB_WORKSPACE/launcher/mono/patch_wx.py" .
@@ -61,7 +72,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mono-logs
+          name: mono-logs-${{ matrix.line }}
           path: |
             umono/*.log
             umono/config.log
@@ -79,6 +90,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete mono-ios -y --cleanup-tag 2>/dev/null || true
-          gh release create mono-ios "$RUNNER_TEMP/mono-ios-arm64.tar.gz" -t "Mono iOS arm64 (JIT)" \
-            -n "Unity mono unity-2020.3-mbe ($MONO_SHA) for iOS arm64, JIT enabled, W^X page-flip patch."
+          L="${{ matrix.line }}"; T=mono-ios; [ "$L" = 2020.3 ] || T="mono-ios-$L"
+          gh release delete "$T" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$T" "$RUNNER_TEMP/mono-ios-arm64.tar.gz" -t "Mono iOS arm64 (JIT) $L" \
+            -n "Unity mono unity-$L-mbe ($MONO_SHA) for iOS arm64, JIT enabled, W^X page-flip patch."

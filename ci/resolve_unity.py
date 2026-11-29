@@ -19,7 +19,8 @@ def query(**params):
 
 
 def resolve(version):
-    d = query(version=version, limit=1)
+    # "2022.3" (a whole line): its newest public final release
+    d = query(version=version, limit=1) if version.count('.') >= 2 else {'results': []}
     exact = True
     if not d['results']:
         exact = False
