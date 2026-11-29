@@ -216,7 +216,8 @@ jobs:
           echo "il2cpp tools: $(ls "$D" 2>/dev/null | tr '\n' ' ')"
           # deploy_arm64 can be missing or incomplete (2023.2 ships only some tools for arm64): fill it from the other deploy dir
           S=$(ls -d "$D"/deploy_x86_64 "$D"/deploy 2>/dev/null | head -n 1)
-          if [ -n "$S" ] && [ ! -x "$D/deploy_arm64/il2cpp" ]; then
+          for T in "$D"/deploy*; do echo "${T##*/}: $(ls -la "$T" 2>/dev/null | awk 'NR>1{print substr($1,1,1) $NF}' | head -n 14 | tr '\n' ' ')"; done
+          if [ -n "$S" ] && [ ! -f "$D/deploy_arm64/il2cpp" ]; then
             mkdir -p "$D/deploy_arm64"
             cp -Rn "$S/." "$D/deploy_arm64/" 2>/dev/null || true
             B="$D/deploy_arm64/bee_backend"
@@ -224,7 +225,7 @@ jobs:
               M=$(ls "$B" | grep -i mac | grep -v arm64 | head -n 1)
               [ -n "$M" ] && { mkdir -p "$B/mac-arm64"; cp -Rn "$B/$M/." "$B/mac-arm64/"; }
             fi
-            echo "deploy_arm64 filled from ${S##*/}: il2cpp $([ -x "$D/deploy_arm64/il2cpp" ] && echo ok || echo MISSING), bee_backend $([ -e "$B/mac-arm64/bee_backend" ] && echo ok || echo MISSING)"
+            echo "deploy_arm64 filled from ${S##*/}: il2cpp $([ -f "$D/deploy_arm64/il2cpp" ] && echo ok || echo MISSING), bee_backend $([ -e "$B/mac-arm64/bee_backend" ] && echo ok || echo MISSING)"
             sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
           fi
           # the GameAssembly script copies Il2CppOutputProject elsewhere: symlinked tools (2023.2) would dangle there
