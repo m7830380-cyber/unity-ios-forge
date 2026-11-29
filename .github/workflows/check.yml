@@ -1,0 +1,23 @@
+name: Check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Patcher builds
+        run: dotnet build tools/patcher -c Release -nologo -v q
+      - name: Python compiles
+        run: python3 -m py_compile tools/*.py tools/eras/*/*.py ci/*.py
+      - name: Unity version resolver
+        run: |
+          python3 ci/resolve_unity.py 2020.3.48f1 | grep -q unity_arch=x64
+          python3 ci/resolve_unity.py 6000.0.23f1 | grep -q unity_arch=arm64
+          python3 ci/resolve_unity.py 2022.3.67f2 | grep -q unity_exact=false

@@ -1,0 +1,20 @@
+# game-derived files never belong in this public repo
+shell/Assets/Plugins/Game/
+shell/Assets/Plugins/Game.meta
+shell/Assets/link.xml
+shell/Assets/Scenes/
+shell/Library/
+shell/Temp/
+shell/Logs/
+shell/UserSettings/
+shell/obj/
+xcode/
+tools-bin/
+*.ipa
+*.ipa.[0-9]*
+*.zip
+work/
+bin/
+obj/
+__pycache__/
+unity.log

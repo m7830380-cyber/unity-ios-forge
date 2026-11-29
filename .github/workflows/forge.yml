@@ -1,0 +1,384 @@
+name: Forge iOS IPA
+
+# Turns one Windows Mono Unity game from the PRIVATE repo into a native iOS IPA:
+#   game files (release `game-<id>` of the private repo) -> detect Unity version -> install that editor (cached)
+#   -> patch the game's assemblies + build the touch layer -> IL2CPP/Xcode build of the shell
+#   -> convert the data (DX11 -> Metal shaders, BC -> ASTC textures) -> merge -> release `ipa-<id>` (PRIVATE repo).
+#
+# Everything derived from the game (assemblies, data, IPAs, staged debug files) only ever goes to the private repo.
+# This repo is public, and so are its logs: steps print counts and versions, never game file names or contents.
+# Nothing from the game is cached; only the Unity editor and the native converter tools are.
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: "game id (folder games/<id> and release game-<id> in the private repo)"
+        required: true
+      unity:
+        description: "override the Unity version (default: the game's, or the newest public patch of its line)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-${{ inputs.game }}
+  cancel-in-progress: false
+
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+  GAME_ID: ${{ inputs.game }}
+
+jobs:
+  forge:
+    runs-on: macos-14
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate input
+        run: |
+          [[ "$GAME_ID" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] || { echo "game id must be lowercase letters, digits, . _ -"; exit 1; }
+
+      - name: Game config (private repo)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PRIVATE_REPO }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: private
+          sparse-checkout: games/${{ inputs.game }}
+
+      - name: Free disk space
+        run: |
+          set +e
+          df -h / | tail -1
+          # other Xcode versions, simulator runtimes and SDKs this job never uses
+          KEEP="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1) /Applications/Xcode_15.4.app"
+          for x in /Applications/Xcode_*.app; do case " $KEEP " in *" $x "*) ;; *) sudo rm -rf "$x" & ;; esac; done
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches ~/Library/Android /usr/local/share/dotnet/sdk/6* \
+                      /Users/runner/hostedtoolcache/CodeQL /Users/runner/hostedtoolcache/PyPy /usr/local/lib/node_modules &
+          xcrun simctl delete all >/dev/null 2>&1
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* /Library/Developer/CoreSimulator/Images/* 2>/dev/null &
+          wait
+          df -h / | tail -1
+
+      - name: Download game files (private repo release)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          DL="$RUNNER_TEMP/dl"; GAME="$RUNNER_TEMP/game"; mkdir -p "$DL" "$GAME"
+          gh release download "game-$GAME_ID" --repo "$PRIVATE_REPO" -D "$DL" >/dev/null
+          cd "$DL"
+          shopt -s nullglob
+          parts=(*.zip.[0-9][0-9][0-9])
+          if [ ${#parts[@]} -gt 0 ]; then cat $(printf '%s\n' "${parts[@]}" | sort) > game.zip; rm -f "${parts[@]}"; fi
+          zips=(*.zip)
+          [ ${#zips[@]} -eq 1 ] || { echo "release game-$GAME_ID must hold one .zip (or .zip.001, .zip.002, ...)"; exit 1; }
+          ditto -x -k "${zips[0]}" "$GAME"
+          rm -rf "$DL"
+          echo "game files: $(find "$GAME" -type f | wc -l | tr -d ' '), $(du -sh "$GAME" | cut -f1)"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Python tools
+        run: python3 -m pip install --quiet "UnityPy>=1.20,<2" astc-encoder-py texture2ddecoder lz4 numpy
+
+      - name: Detect game
+        id: game
+        run: |
+          set -euo pipefail
+          python3 tools/detect.py "$RUNNER_TEMP/game" > "$RUNNER_TEMP/detect.json"   # also writes the step outputs
+          python3 - "$RUNNER_TEMP/detect.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print('Unity', d['game_unity'], '| backend', d['backend'], '| Input System', d['input_system'],
+                '| bundled data', d['bundled_data'], '| URP', d['urp'], '| HDRP', d['hdrp'])
+          EOF
+          CFG="private/games/$GAME_ID/game.json"
+          python3 - "$CFG" "$RUNNER_TEMP/detect.json" >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os, sys
+          cfg = json.load(open(sys.argv[1])) if os.path.exists(sys.argv[1]) else {}
+          d = json.load(open(sys.argv[2]))
+          gid = os.environ['GAME_ID']
+          print('product=' + cfg.get('name', d['product']))
+          print('bundle_id=' + cfg.get('bundle_id', 'com.forge.' + ''.join(c for c in gid if c.isalnum())))
+          print('version=' + cfg.get('version', '1.0'))
+          print('orientation=' + cfg.get('orientation', 'landscape'))
+          print('color_space=' + cfg.get('color_space', 'linear'))
+          print('unity_override=' + cfg.get('unity', ''))
+          print('input=' + str(2 if d['input_system'] else 0))
+          EOF
+          [ -f "private/games/$GAME_ID/layout.json" ] && echo "layout=private/games/$GAME_ID/layout.json" >> "$GITHUB_OUTPUT" || true
+
+      - name: Resolve Unity version
+        id: unity
+        env:
+          WANT: ${{ inputs.unity || steps.game.outputs.unity_override || steps.game.outputs.game_unity }}
+        run: |
+          set -euo pipefail
+          python3 ci/resolve_unity.py "$WANT" | tee -a "$GITHUB_OUTPUT"
+          V=$(python3 ci/resolve_unity.py "$WANT" | sed -n 's/^unity_version=//p')
+          MAJOR=${V%%.*}
+          if [ "$MAJOR" -ge 6000 ]; then echo "era=u6000"; elif [ "$MAJOR" -ge 2021 ]; then echo "era=u2022"; else echo "era=u2020"; fi >> "$GITHUB_OUTPUT"
+
+      # ---------------------------------------------------------------- native converter tools (cached)
+      - name: Restore converter tools
+        id: tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tools-bin
+          key: forge-tools-${{ runner.os }}-${{ hashFiles('tools/hlslcc_cli/**', 'tools/bc6hdec/**') }}
+
+      - name: Build converter tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cmake -S tools/hlslcc_cli -B "$RUNNER_TEMP/hlslcc-build" -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build "$RUNNER_TEMP/hlslcc-build" --config Release -j 3 >/dev/null
+          cmake -S tools/bc6hdec -B "$RUNNER_TEMP/bc6-build" -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build "$RUNNER_TEMP/bc6-build" --config Release >/dev/null
+          mkdir -p tools-bin
+          cp "$(find "$RUNNER_TEMP/hlslcc-build" -name hlslcc_cli -type f -perm -u+x | head -n 1)" tools-bin/
+          cp "$(find "$RUNNER_TEMP/bc6-build" -name 'libbc6hdec*' | head -n 1)" tools-bin/
+          ls tools-bin
+
+      - name: Save converter tools
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tools-bin
+          key: forge-tools-${{ runner.os }}-${{ hashFiles('tools/hlslcc_cli/**', 'tools/bc6hdec/**') }}
+
+      # u2022 / u6000 conversion needs nothing from the shell: run it alongside the Unity build
+      - name: Start data conversion (background)
+        if: steps.unity.outputs.era != 'u2020'
+        env:
+          HLSLCC_CLI: ${{ github.workspace }}/tools-bin/hlslcc_cli
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          # one worker: the Unity / IL2CPP build shares the runner's 3 cores and 7 GB
+          ( python3 tools/convert_data.py --data "${{ steps.game.outputs.data_dir }}" --out "$RUNNER_TEMP/work" \
+              --unity "${{ steps.unity.outputs.unity_version }}" --era "${{ steps.unity.outputs.era }}" --jobs 1 \
+              > "$RUNNER_TEMP/convert.log" 2>&1; echo $? > "$RUNNER_TEMP/convert.rc" ) &
+          echo $! > "$RUNNER_TEMP/convert.pid"
+
+      # ---------------------------------------------------------------- Unity editor (cached, never game data)
+      - name: Restore Unity
+        id: unity-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /Applications/Unity
+          key: unity-${{ steps.unity.outputs.unity_version }}-ios-${{ steps.unity.outputs.unity_arch }}-v1
+
+      - name: Install Unity ${{ steps.unity.outputs.unity_version }} (${{ steps.unity.outputs.unity_arch }}) + iOS support
+        if: steps.unity-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/editor.pkg" "${{ steps.unity.outputs.unity_editor_url }}" &
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ios.pkg" "${{ steps.unity.outputs.unity_ios_url }}" &
+          wait
+          sudo installer -pkg "$RUNNER_TEMP/editor.pkg" -target / >/dev/null
+          sudo installer -pkg "$RUNNER_TEMP/ios.pkg" -target / >/dev/null
+          rm -f "$RUNNER_TEMP/editor.pkg" "$RUNNER_TEMP/ios.pkg"
+          sudo chown -R "$(whoami)" /Applications/Unity
+
+      - name: Save Unity
+        if: steps.unity-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /Applications/Unity
+          key: unity-${{ steps.unity.outputs.unity_version }}-ios-${{ steps.unity.outputs.unity_arch }}-v1
+
+      - name: Check Unity
+        id: editor
+        run: |
+          set -euo pipefail
+          [ "${{ steps.unity.outputs.unity_arch }}" = x64 ] && { sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true; }
+          APP="$(ls -d /Applications/Unity/Unity.app /Applications/Unity/*/Unity.app 2>/dev/null | head -n 1)"
+          [ -n "$APP" ] || { echo "Unity.app not found"; exit 1; }
+          ls -d "$(dirname "$APP")"/PlaybackEngines/iOSSupport >/dev/null || { echo "iOS Build Support missing"; exit 1; }
+          BCL="$(ls -d "$APP"/Contents/MonoBleedingEdge/lib/mono/unityaot* 2>/dev/null | tr '\n' ';')"
+          echo "bcl=$BCL" >> "$GITHUB_OUTPUT"
+          echo "editor ok, class library dirs: $(echo "$BCL" | tr ';' '\n' | grep -c . || true)"
+
+      # ---------------------------------------------------------------- game assemblies + touch layer
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Patch assemblies + build touch layer
+        run: |
+          set -euo pipefail
+          python3 tools/build_plugins.py --managed "${{ steps.game.outputs.managed_dir }}" --out "$RUNNER_TEMP/plugins" \
+            --bcl "${{ steps.editor.outputs.bcl }}"
+          mkdir -p shell/Assets/Plugins
+          rm -rf shell/Assets/Plugins/Game
+          cp -R "$RUNNER_TEMP/plugins" shell/Assets/Plugins/Game
+          echo "assemblies in the shell: $(ls shell/Assets/Plugins/Game | grep -c '\.dll$')"
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          V="${{ steps.unity.outputs.unity_version }}"
+          if [ "${V%%.*}" -ge 6000 ] || [[ "$V" == 2022.3.* ]]; then XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1); fi
+          XC=${XC:-/Applications/Xcode_15.4.app}
+          sudo xcode-select -s "$XC"
+          xcodebuild -version | head -1
+
+      # The .ulf is bound to the machine it was made on, so activate this runner with the serial inside it
+      # (what game-ci does on macOS) and return the seat afterwards. From the PPG / PEAK port workflows.
+      - name: Activate Unity
+        timeout-minutes: 12
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          set +e
+          SERIAL=$(printf '%s' "$UNITY_LICENSE" | python3 -c "import sys,re,base64; d=re.search(r'<DeveloperData Value=\"([^\"]+)\"',sys.stdin.read()).group(1); print(base64.b64decode(d)[4:].decode())")
+          [ -n "$SERIAL" ] || { echo "could not read the serial from UNITY_LICENSE"; exit 1; }
+          echo "::add-mask::$SERIAL"
+          mkdir -p "$RUNNER_TEMP/activate-project"
+          for d in "/Library/Application Support/Unity" "/Library/Application Support/Unity/licenses" "$HOME/Library/Unity/licenses"; do
+            sudo mkdir -p "$d"; sudo chown -R "$(whoami)" "$d"; sudo chmod -R 775 "$d"
+          done
+          sudo chown -R "$(whoami)" "$HOME/Library/Unity" "/Library/Application Support/Unity"
+          mkdir -p "$HOME/Library/Unity/cache"
+          OK="License activated successfully|license is already valid and activated|Successfully activated"
+          for attempt in 1 2; do
+            ci/unity.sh "$RUNNER_TEMP/activate.log" 240 "$OK" -quit -serial "$SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -projectPath "$RUNNER_TEMP/activate-project"
+            rc=$?
+            echo "attempt $attempt: exit code $rc"
+            [ $rc = 0 ] && break
+            tail -n 40 "$RUNNER_TEMP/activate.log"
+          done
+          exit $rc
+
+      - name: Unity build (Xcode project)
+        timeout-minutes: 120
+        env:
+          SHELL_OUT: ${{ github.workspace }}/xcode
+          SHELL_DEBUG_OUT: ${{ runner.temp }}/staged-managed
+          FORGE_PRODUCT: ${{ steps.game.outputs.product }}
+          FORGE_BUNDLE_ID: ${{ steps.game.outputs.bundle_id }}
+          FORGE_VERSION: ${{ steps.game.outputs.version }}
+          FORGE_ORIENTATION: ${{ steps.game.outputs.orientation }}
+          FORGE_COLOR_SPACE: ${{ steps.game.outputs.color_space }}
+          FORGE_INPUT: ${{ steps.game.outputs.input }}
+        run: |
+          set +e
+          printf 'm_EditorVersion: %s\nm_EditorVersionWithRevision: %s (%s)\n' "${{ steps.unity.outputs.unity_version }}" \
+            "${{ steps.unity.outputs.unity_version }}" "${{ steps.unity.outputs.unity_changeset }}" > shell/ProjectSettings/ProjectVersion.txt
+          ci/unity.sh "$PWD/unity.log" 6600 "" -quit -projectPath "$PWD/shell" -buildTarget iOS -executeMethod ForgeShellBuild.Build
+          rc=$?
+          echo "---- error lines"; grep -n -i -E "error CS|il2cpp.*error|BuildFailedException|Exception:|failed" unity.log | grep -v -i "warning" | cut -c1-240 | head -n 60
+          [ -f xcode/Unity-iPhone.xcodeproj/project.pbxproj ] || { echo "no Xcode project produced"; tail -n 80 unity.log | cut -c1-240; exit 1; }
+          exit $rc
+
+      - name: Return Unity license
+        if: always()
+        timeout-minutes: 4
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          ls -d /Applications/Unity/Unity.app /Applications/Unity/*/Unity.app >/dev/null 2>&1 || exit 0
+          ci/unity.sh "$RUNNER_TEMP/return.log" 150 "" -quit -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
+
+      - name: Xcode build (unsigned)
+        run: |
+          set -euo pipefail
+          cd xcode
+          set +e
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
+            -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            ENABLE_BITCODE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "error:|\*\* BUILD" "$RUNNER_TEMP/xcodebuild.log" | cut -c1-240 | head -n 60 || true
+          exit $rc
+
+      - name: Fakesign + shell IPA
+        run: |
+          set -euo pipefail
+          brew install ldid >/dev/null 2>&1
+          APP="$(find "$RUNNER_TEMP/dd" -name '*.app' -path '*Release-iphoneos*' | head -n 1)"
+          cd "$RUNNER_TEMP"; rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          APP="Payload/$(basename "$APP")"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          sed "s/FORGE_BUNDLE_ID/${{ steps.game.outputs.bundle_id }}/" "$GITHUB_WORKSPACE/shell/ent.plist" > ent.plist
+          for fw in "$APP"/Frameworks/*.framework; do [ -d "$fw" ] && ldid -S "$fw/$(basename "$fw" .framework)"; done
+          ldid -Sent.plist "$APP/$EXE"
+          zip -qry shell.ipa Payload
+          rm -rf Payload "$RUNNER_TEMP/dd"
+          echo "shell IPA: $(du -h shell.ipa | cut -f1)"
+
+      # ---------------------------------------------------------------- game data
+      - name: Convert data (u2020, needs the shell's own Metal shaders as reference)
+        if: steps.unity.outputs.era == 'u2020'
+        env:
+          HLSLCC_CLI: ${{ github.workspace }}/tools-bin/hlslcc_cli
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/work"
+          python3 tools/eras/u2020/inspect_reference.py "$RUNNER_TEMP/shell.ipa" --dump 0 --write-ref "$RUNNER_TEMP/work/metal_ref.json" | tail -n 2
+          python3 tools/convert_data.py --data "${{ steps.game.outputs.data_dir }}" --out "$RUNNER_TEMP/work" \
+            --unity "${{ steps.unity.outputs.unity_version }}" --era u2020 --ref "$RUNNER_TEMP/work/metal_ref.json" --jobs 3
+
+      - name: Wait for data conversion
+        if: steps.unity.outputs.era != 'u2020'
+        run: |
+          while [ ! -f "$RUNNER_TEMP/convert.rc" ]; do sleep 15; done
+          cut -c1-200 "$RUNNER_TEMP/convert.log" | tail -n 40
+          exit "$(cat "$RUNNER_TEMP/convert.rc")"
+
+      - name: Final IPA
+        run: |
+          set -euo pipefail
+          LAYOUT="${{ steps.game.outputs.layout }}"
+          python3 tools/package_ipa.py --shell "$RUNNER_TEMP/shell.ipa" --work "$RUNNER_TEMP/work" \
+            ${LAYOUT:+--layout "$LAYOUT"} --out "$RUNNER_TEMP/$GAME_ID.ipa"
+          SIZE=$(stat -f%z "$RUNNER_TEMP/$GAME_ID.ipa")
+          if [ "$SIZE" -gt 2000000000 ]; then
+            # release assets are limited to 2 GB: split, rejoin with  cat <id>.ipa.0* > <id>.ipa
+            split -b 1900m -a 3 -d "$RUNNER_TEMP/$GAME_ID.ipa" "$RUNNER_TEMP/$GAME_ID.ipa."
+            rm "$RUNNER_TEMP/$GAME_ID.ipa"
+          fi
+          cp "$RUNNER_TEMP/work/convert_report.json" "$RUNNER_TEMP/$GAME_ID-convert-report.json"
+
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="ipa-$GAME_ID"
+          NOTES="Unity ${{ steps.unity.outputs.unity_version }} (game ${{ steps.game.outputs.game_unity }}), shader era ${{ steps.unity.outputs.era }}, forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Unsigned + ldid fakesigned: install with SideStore / AltStore / TrollStore."
+          gh release view "$TAG" --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$GAME_ID iOS" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release edit "$TAG" --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload "$TAG" "$RUNNER_TEMP/$GAME_ID".ipa* "$RUNNER_TEMP/$GAME_ID-convert-report.json" --clobber --repo "$PRIVATE_REPO"
+          echo "published to the private repo, release $TAG"
+
+      - name: Upload failure details (private repo)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set +e
+          cd "$RUNNER_TEMP"
+          mkdir -p fail
+          cp unity.log "$GITHUB_WORKSPACE/unity.log" fail/ 2>/dev/null
+          cp xcodebuild.log convert.log work/convert_report.json fail/ 2>/dev/null
+          [ -d staged-managed ] && cp -R staged-managed fail/
+          [ -n "$(ls fail)" ] || exit 0
+          zip -qr "debug-$GAME_ID.zip" fail
+          gh release view "debug-$GAME_ID" --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create "debug-$GAME_ID" --title "debug: $GAME_ID" --notes "logs + staged assemblies of failed runs" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload "debug-$GAME_ID" "debug-$GAME_ID.zip" --clobber --repo "$PRIVATE_REPO"
+          echo "full logs uploaded to the private repo, release debug-$GAME_ID"
