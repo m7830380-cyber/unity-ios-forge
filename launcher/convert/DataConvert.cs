@@ -409,7 +409,8 @@ namespace Forge.Convert
         {
             byte[] again;
             try { again = bf.WriteToByteArray(); } catch { return -1; }
-            if (again.Length > raw.Length || !raw.AsSpan(0, again.Length).SequenceEqual(again)) return -1;
+            if (again.Length > raw.Length) return -1;
+            for (int i = 0; i < again.Length; i++) if (raw[i] != again[i]) return -1;
             return raw.Length - again.Length;
         }
 
@@ -432,7 +433,7 @@ namespace Forge.Convert
                 {
                     var raw = ReadRaw(eng.file, info);
                     int t = LayoutTail(am.GetBaseField(eng, info), raw);
-                    if (t > 0) tail = raw.AsSpan(raw.Length - t).ToArray();
+                    if (t > 0) { tail = new byte[t]; Buffer.BlockCopy(raw, raw.Length - t, tail, 0, t); }
                 }
                 if (tail == null) return false;
                 var game = am.LoadAssetsFile(gameGgm, false);
