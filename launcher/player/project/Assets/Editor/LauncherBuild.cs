@@ -213,6 +213,9 @@ public static class LauncherBuild
         Log("script assemblies in Data/Managed: " + ns);
 
         proj.WriteToFile(projPath);
+        // Unity 2020.3 sets GCC_THUMB_SUPPORT = NO; Xcode 16 turns that into -mno-thumb, which clang rejects for arm64.
+        File.WriteAllText(projPath, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(projPath),
+            @"^\s*GCC_THUMB_SUPPORT = [^;]*;\r?\n", "", System.Text.RegularExpressions.RegexOptions.Multiline));
 
         // 5. Info.plist: Files-app access to Documents (logs now, game imports later)
         string plistPath = Path.Combine(path, "Info.plist");
