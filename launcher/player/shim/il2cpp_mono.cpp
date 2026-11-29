@@ -221,9 +221,14 @@ API void il2cpp_add_internal_call (const char *name, const void *method)
 // game (il2cpp_init). The second caller reuses the domain; the assembly search path is updated for the game.
 extern "C" void forge_native_register (void);
 
+// The engine's root: the folder with MonoRuntime/ and Data/ next to UnityFramework.framework. The launcher app sets
+// FORGE_ENGINE_ROOT before loading an engine (built in: the .app; downloaded: Documents/Forge/Engines/<line>).
 static std::string
 bundle_dir (void)
 {
+	if (const char *e = getenv ("FORGE_ENGINE_ROOT"))
+		if (*e)
+			return e;
 	char exe [2048];
 	uint32_t n = sizeof (exe);
 	_NSGetExecutablePath (exe, &n);

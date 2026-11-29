@@ -1,7 +1,8 @@
 name: Launcher player
 # Builds the launcher player: Unity 2020.3 iOS player whose IL2CPP runtime is replaced by the il2cpp->Mono shim
 # (launcher/player/shim) on Unity's Mono with the JIT (release mono-ios). No game files are involved.
-# The IPA goes to the private repo (release `launcher`) next to the other device builds.
+# The IPA goes to the private repo (release `launcher`) next to the other device builds; the same engine, packed and
+# CoreTrust-signed for loading from Documents, goes to release `engines` as engine-<line>.zip (Unity engines tab).
 on:
   workflow_dispatch:
   push:
@@ -14,6 +15,8 @@ concurrency:
 env:
   PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
   UNITY_WANT: 2020.3.48f1
+  ENGINE_LINE: "2020.3"
+  ENGINE_ACCEPTS: "2019.4 2020.1 2020.2 2020.3"
 jobs:
   build:
     runs-on: macos-15
@@ -122,7 +125,10 @@ jobs:
           LAUNCHER_OUT: ${{ github.workspace }}/xcode
           MONO_IOS_DIR: ${{ runner.temp }}/mono-ios
           FORGE_SHIM: ${{ github.workspace }}/launcher/player/shim/il2cpp_mono.cpp
-          FORGE_HOST: ${{ github.workspace }}/launcher/player/host/ForgeLauncher.mm
+          FORGE_APP: ${{ github.workspace }}/launcher/player/host/ForgeHost.mm
+          FORGE_ENGINE: ${{ github.workspace }}/launcher/player/host/ForgeEngine.mm
+          FORGE_ENGINE_LINE: ${{ env.ENGINE_LINE }}
+          FORGE_ENGINE_ACCEPTS: ${{ env.ENGINE_ACCEPTS }}
         run: |
           set +e
           P=launcher/player/project
@@ -150,6 +156,10 @@ jobs:
           nm -gU "$M/libforgeshim.a" | grep -c " _il2cpp_" | xargs echo "shim il2cpp exports:"
           launcher/native/build_native.sh "$RUNNER_TEMP/ndeps" "$M/libforgenative.a" arm64 "$(sysctl -n hw.ncpu)"
           nm -gU "$M/libforgenative.a" 2>/dev/null | grep -E " _forge_(unzip|native_register)$" | wc -l | xargs echo "native entry points:"
+          # the launcher app's own copy: zip + version peek + log only (no Mono, no converters)
+          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g0 -fvisibility=hidden -DFORGE_HOST_ONLY \
+            launcher/native/forge_native.cpp -o "$RUNNER_TEMP/forge_host.o"
+          xcrun -sdk iphoneos libtool -static -o "$M/libforgehost.a" "$RUNNER_TEMP/forge_host.o"
 
       - name: Return Unity license
         if: always()
@@ -182,14 +192,40 @@ jobs:
           APP="Payload/$(basename "$APP")"
           EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
           sed "s/FORGE_BUNDLE_ID/com.forge.launcher/" "$GITHUB_WORKSPACE/shell/ent.plist" > ent.plist
+          # downloaded engines are loaded from Documents
+          /usr/libexec/PlistBuddy -c "Add :com.apple.private.skip-library-validation bool true" ent.plist
           for fw in "$APP"/Frameworks/*.framework; do [ -d "$fw" ] && ldid -S "$fw/$(basename "$fw" .framework)"; done
           ldid -Sent.plist "$APP/$EXE"
           echo "MonoRuntime: $(ls "$APP/MonoRuntime/Managed" | wc -l) assemblies; Forge: $(ls "$APP/MonoRuntime/Forge" | tr '\n' ' ')"
+          if otool -L "$APP/$EXE" | grep -q UnityFramework; then echo "the launcher app links UnityFramework (must load it on demand)"; exit 1; fi
+          echo "launcher app: $(otool -L "$APP/$EXE" | tail -n +2 | wc -l | tr -d ' ') dylibs, no UnityFramework"
           U="$APP/Frameworks/UnityFramework.framework/UnityFramework"
           nm -gU "$U" | grep -c " _il2cpp_" | xargs echo "il2cpp API exports:"
           nm -gU "$U" | grep -q "_mono_forge_wx_fault" && echo "Mono + W^X patch linked"
           zip -qry ForgeLauncher.tipa Payload
           ls -la ForgeLauncher.tipa
+          echo "FORGE_APP_DIR=$RUNNER_TEMP/$APP" >> "$GITHUB_ENV"
+
+      - name: Engine pack
+        id: pack
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone -q --depth 1 --branch 2.1.1 --recurse-submodules --shallow-submodules https://github.com/opa334/TrollStore.git ts
+          brew install openssl@3 pkg-config >/dev/null 2>&1 || true
+          PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig" make -s -C ts/Exploits/fastPathSign >/dev/null
+          E="engine-$ENGINE_LINE"; rm -rf pack && mkdir -p "pack/$E"
+          cp -R "$FORGE_APP_DIR/Frameworks/UnityFramework.framework" "$FORGE_APP_DIR/MonoRuntime" "$FORGE_APP_DIR/Data" "pack/$E/"
+          rm -rf "pack/$E/UnityFramework.framework/_CodeSignature"
+          ts/Exploits/fastPathSign/fastPathSign "pack/$E/UnityFramework.framework/UnityFramework" | tail -n 1
+          ACC=$(printf '"%s",' $ENGINE_ACCEPTS); ACC="[${ACC%,}]"
+          printf '{"line":"%s","unity":"%s","accepts":%s,"build":"%s","forge":"%s"}\n' "$ENGINE_LINE" "${{ steps.unity.outputs.unity_version }}" \
+            "$ACC" "${{ github.run_number }}" "${GITHUB_SHA::7}" > "pack/$E/engine.json"
+          cat "pack/$E/engine.json"
+          (cd pack && zip -qr "../$E.zip" "$E")
+          ls -la "$E.zip"
+          echo "zip=$RUNNER_TEMP/$E.zip" >> "$GITHUB_OUTPUT"
 
       - name: Publish (private repo)
         env:
@@ -202,6 +238,14 @@ jobs:
           gh release edit launcher --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null
           gh release upload launcher "$RUNNER_TEMP/ForgeLauncher.tipa" --clobber --repo "$PRIVATE_REPO"
           echo "published"
+          if [ -n "${{ steps.pack.outputs.zip }}" ]; then
+            gh release view engines --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+              gh release create engines --title "Forge engines" --notes "Unity engines for the Forge launcher (Unity engines tab). engine-<line>.zip" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+            gh release upload engines "${{ steps.pack.outputs.zip }}" --clobber --repo "$PRIVATE_REPO"
+            echo "engine published"
+          else
+            echo "engine pack not built"
+          fi
 
       - name: Logs (private repo)
         if: always()

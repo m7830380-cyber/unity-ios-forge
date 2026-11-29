@@ -5,6 +5,8 @@
 // Third-party code compiled next to this file (fetched by the launcher CI): HLSLcc (Unity, MIT), lz4 (BSD),
 // bcdec.h (MIT/Unlicense), astc-encoder (Arm, Apache-2.0), crn_decomp.h (Unity's crunch fork, zlib).
 
+// FORGE_HOST_ONLY: the launcher app itself (no Mono, no converters): zip extraction, version peek and the log.
+#ifndef FORGE_HOST_ONLY
 #include "hlslcc.h"
 #include "lz4.h"
 #include "lz4hc.h"
@@ -12,6 +14,7 @@
 #define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
 #include "crn_decomp.h"
+#endif
 
 #include <zlib.h>
 
@@ -31,7 +34,7 @@
 
 #define API extern "C" __attribute__((visibility("default"), used))
 
-#ifndef FORGE_HOSTTEST
+#if !defined (FORGE_HOSTTEST) && !defined (FORGE_HOST_ONLY)
 extern "C" void mono_add_internal_call (const char *name, const void *method);
 #endif
 
@@ -41,7 +44,12 @@ static forge_progress_fn g_progress;
 static FILE *g_ilog;
 static pthread_mutex_t g_ilog_lock = PTHREAD_MUTEX_INITIALIZER;
 
+typedef void (*forge_log_fn) (const char *line);
+static forge_log_fn g_log_sink;
+
 API void forge_set_progress_cb (forge_progress_fn fn) { g_progress = fn; }
+// An engine loaded by the launcher app writes its import log lines through the app's log (one forge-import.log)
+API void forge_set_log_sink (forge_log_fn fn) { g_log_sink = fn; }
 
 // Import log: Documents/forge-import.log (the previous import's is kept as -prev)
 API void forge_import_log_open (const char *docs)
@@ -63,6 +71,10 @@ API void forge_import_log (const char *fmt, ...)
 	va_start (ap, fmt);
 	vsnprintf (buf, sizeof (buf), fmt, ap);
 	va_end (ap);
+	if (g_log_sink) {
+		g_log_sink (buf);
+		return;
+	}
 	pthread_mutex_lock (&g_ilog_lock);
 	fprintf (stderr, "[import] %s\n", buf);
 	if (g_ilog) {
@@ -138,33 +150,26 @@ safe_name (std::string &n)
 	return true;
 }
 
-// Returns 0 on success; msg gets a short reason otherwise. progress: bytes done / total (uncompressed).
-API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_cap)
+// Reads the central directory: every entry with a safe name. Returns NULL on success, else the reason.
+static const char *
+zip_list (FILE *f, std::vector<ZipEntry> &entries)
 {
-	auto fail = [&] (const char *why) { snprintf (msg, (size_t) msg_cap, "%s", why); return 1; };
-	FILE *f = fopen (zip_path, "rb");
-	if (!f)
-		return fail ("cannot open the zip");
 	fseeko (f, 0, SEEK_END);
 	off_t size = ftello (f);
 	// end of central directory: last 64 KB + 22
 	off_t tail = size < 65557 ? size : 65557;
 	std::vector<uint8_t> t ((size_t) tail);
 	fseeko (f, size - tail, SEEK_SET);
-	if (fread (t.data (), 1, t.size (), f) != t.size ()) {
-		fclose (f);
-		return fail ("read error");
-	}
+	if (fread (t.data (), 1, t.size (), f) != t.size ())
+		return "read error";
 	long eocd = -1;
 	for (long i = (long) t.size () - 22; i >= 0; i--)
 		if (rd32 (&t [(size_t) i]) == 0x06054b50) {
 			eocd = i;
 			break;
 		}
-	if (eocd < 0) {
-		fclose (f);
-		return fail ("not a zip file (no end record)");
-	}
+	if (eocd < 0)
+		return "not a zip file (no end record)";
 	uint64_t count = rd16 (&t [(size_t) eocd + 10]);
 	uint64_t cd_size = rd32 (&t [(size_t) eocd + 12]);
 	uint64_t cd_off = rd32 (&t [(size_t) eocd + 16]);
@@ -181,12 +186,8 @@ API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_
 	}
 	std::vector<uint8_t> cd ((size_t) cd_size);
 	fseeko (f, (off_t) cd_off, SEEK_SET);
-	if (fread (cd.data (), 1, cd.size (), f) != cd.size ()) {
-		fclose (f);
-		return fail ("central directory unreadable");
-	}
-	std::vector<ZipEntry> entries;
-	uint64_t total = 0;
+	if (fread (cd.data (), 1, cd.size (), f) != cd.size ())
+		return "central directory unreadable";
 	size_t p = 0;
 	for (uint64_t k = 0; k < count && p + 46 <= cd.size (); k++) {
 		const uint8_t *h = &cd [p];
@@ -212,10 +213,100 @@ API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_
 			x += 4 + sz;
 		}
 		p += 46 + nl + xl + cl;
-		if (!safe_name (e.name))
-			continue;
-		// only the player data is needed (<Name>_Data/...): skip redistributables, UnityPlayer.dll, MonoBleedingEdge
-		if (e.name.find ("_Data/") == std::string::npos)
+		if (safe_name (e.name))
+			entries.push_back (e);
+	}
+	return NULL;
+}
+
+// Seeks f to the entry's data
+static bool
+zip_seek_data (FILE *f, const ZipEntry &e)
+{
+	uint8_t lh [30];
+	fseeko (f, (off_t) e.local_off, SEEK_SET);
+	if (fread (lh, 1, 30, f) != 30 || rd32 (lh) != 0x04034b50)
+		return false;
+	fseeko (f, (off_t) (e.local_off + 30 + rd16 (lh + 26) + rd16 (lh + 28)), SEEK_SET);
+	return true;
+}
+
+// First bytes (up to cap) of the first entry whose name ends with one of the '|'-separated suffixes.
+// Returns the byte count, or -1 if there is no such entry / it can't be read.
+API int forge_zip_peek (const char *zip_path, const char *suffixes, uint8_t *buf, int cap)
+{
+	FILE *f = fopen (zip_path, "rb");
+	if (!f)
+		return -1;
+	std::vector<ZipEntry> entries;
+	if (zip_list (f, entries)) {
+		fclose (f);
+		return -1;
+	}
+	std::vector<std::string> suf;
+	std::stringstream ss (suffixes);
+	std::string part;
+	while (std::getline (ss, part, '|'))
+		if (!part.empty ())
+			suf.push_back (part);
+	int got = -1;
+	for (auto &sfx : suf) {
+		for (auto &e : entries) {
+			if (e.name.size () < sfx.size () || e.name.compare (e.name.size () - sfx.size (), sfx.size (), sfx) != 0)
+				continue;
+			if (!zip_seek_data (f, e))
+				break;
+			size_t want = (size_t) cap;
+			if (e.method == 0) {
+				size_t n = (size_t) (e.csize < want ? e.csize : want);
+				got = (int) fread (buf, 1, n, f);
+			} else if (e.method == 8) {
+				std::vector<uint8_t> in (64 * 1024);
+				z_stream zs;
+				memset (&zs, 0, sizeof (zs));
+				inflateInit2 (&zs, -MAX_WBITS);
+				zs.next_out = buf;
+				zs.avail_out = (uInt) want;
+				uint64_t left = e.csize;
+				int zr = Z_OK;
+				while (zs.avail_out > 0 && zr == Z_OK && left > 0) {
+					size_t n = (size_t) (left < in.size () ? left : in.size ());
+					if (fread (in.data (), 1, n, f) != n)
+						break;
+					left -= n;
+					zs.next_in = in.data ();
+					zs.avail_in = (uInt) n;
+					while (zs.avail_in > 0 && zs.avail_out > 0 && zr == Z_OK)
+						zr = inflate (&zs, Z_NO_FLUSH);
+				}
+				got = (int) (want - zs.avail_out);
+				inflateEnd (&zs);
+			}
+			break;
+		}
+		if (got >= 0)
+			break;
+	}
+	fclose (f);
+	return got;
+}
+
+// Returns 0 on success; msg gets a short reason otherwise. progress: bytes done / total (uncompressed).
+// data_only: just <Name>_Data/ (game zips: skip redistributables, UnityPlayer.dll, MonoBleedingEdge); else everything.
+API int forge_unzip_ex (const char *zip_path, const char *dest, int data_only, char *msg, int msg_cap)
+{
+	auto fail = [&] (const char *why) { snprintf (msg, (size_t) msg_cap, "%s", why); return 1; };
+	FILE *f = fopen (zip_path, "rb");
+	if (!f)
+		return fail ("cannot open the zip");
+	std::vector<ZipEntry> all, entries;
+	if (const char *why = zip_list (f, all)) {
+		fclose (f);
+		return fail (why);
+	}
+	uint64_t total = 0;
+	for (auto &e : all) {
+		if (data_only && e.name.find ("_Data/") == std::string::npos)
 			continue;
 		total += e.usize;
 		entries.push_back (e);
@@ -232,13 +323,10 @@ API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_
 			continue;
 		}
 		mkdirs (path.substr (0, path.rfind ('/')));
-		uint8_t lh [30];
-		fseeko (f, (off_t) e.local_off, SEEK_SET);
-		if (fread (lh, 1, 30, f) != 30 || rd32 (lh) != 0x04034b50) {
+		if (!zip_seek_data (f, e)) {
 			fclose (f);
 			return fail ("bad local header");
 		}
-		fseeko (f, (off_t) (e.local_off + 30 + rd16 (lh + 26) + rd16 (lh + 28)), SEEK_SET);
 		FILE *o = fopen (path.c_str (), "wb");
 		if (!o) {
 			fclose (f);
@@ -294,6 +382,13 @@ API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_
 	snprintf (msg, (size_t) msg_cap, "%d files", files);
 	return 0;
 }
+
+API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_cap)
+{
+	return forge_unzip_ex (zip_path, dest, 1, msg, msg_cap);
+}
+
+#ifndef FORGE_HOST_ONLY
 
 // ------------------------------------------------------------------ LZ4 (shader blobs)
 static int32_t ic_lz4_decompress (const uint8_t *src, int32_t n, uint8_t *dst, int32_t cap)
@@ -576,3 +671,4 @@ API void forge_native_register (void)
 	mono_add_internal_call ("Forge.Native::CpuCount", (const void *) ic_cpu_count);
 }
 #endif
+#endif // FORGE_HOST_ONLY

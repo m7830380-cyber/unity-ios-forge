@@ -14,7 +14,9 @@ using UnityEngine.Rendering;
 //   LAUNCHER_OUT   Xcode project output dir
 //   MONO_IOS_DIR   extracted mono-ios release (lib/*.a, include/mono-2.0)
 //   FORGE_SHIM     launcher/player/shim/il2cpp_mono.cpp
-//   FORGE_HOST     launcher/player/host/ForgeLauncher.mm (launcher UI, shown before Unity starts)
+//   FORGE_APP      launcher/player/host/ForgeHost.mm (the launcher app: replaces MainApp/main.mm; no Unity in it)
+//   FORGE_ENGINE   launcher/player/host/ForgeEngine.mm (engine side: Unity app controller for embedded start)
+//   FORGE_ENGINE_LINE / FORGE_ENGINE_ACCEPTS  the engine line ("2020.3") and the game lines it runs ("2019.4 ... 2020.3")
 //   FORGE_MANAGED  dir with the launcher's managed code (ForgeConvert.dll + deps, classdata.tpk, ForgeShim/ForgeTouch)
 public static class LauncherBuild
 {
@@ -216,16 +218,29 @@ public static class LauncherBuild
         }
         Log("script assemblies in Data/Managed: " + ns);
 
-        // 5. the launcher: its managed code (importer, touch layer) in MonoRuntime/Forge, its UI in the framework
+        // 5. the engine's managed code (importer, touch layer) in MonoRuntime/Forge, its app controller in the framework
         string forgeOut = Path.Combine(rt, "Forge");
         string forgeIn = Env("FORGE_MANAGED") ?? throw new Exception("FORGE_MANAGED not set");
         CopyDir(forgeIn, forgeOut);
         Log("MonoRuntime/Forge: " + string.Join(" ", Directory.GetFiles(forgeOut).Select(Path.GetFileName)));
-        string host = Env("FORGE_HOST") ?? throw new Exception("FORGE_HOST not set");
-        string hostDst = Path.Combine(path, "Classes", "ForgeLauncher.mm");
-        File.Copy(host, hostDst, true);
-        proj.AddFileToBuildWithFlags(fw, proj.AddFile("Classes/ForgeLauncher.mm", "Classes/ForgeLauncher.mm", PBXSourceTree.Source), "-fobjc-arc");
+        string engineSrc = Env("FORGE_ENGINE") ?? throw new Exception("FORGE_ENGINE not set");
+        File.Copy(engineSrc, Path.Combine(path, "Classes", "ForgeEngine.mm"), true);
+        proj.AddFileToBuildWithFlags(fw, proj.AddFile("Classes/ForgeEngine.mm", "Classes/ForgeEngine.mm", PBXSourceTree.Source), "-fobjc-arc");
         PatchDataBundleDir(path);
+
+        // 6. the launcher app = the main executable: Unity's main.mm replaced by ForgeHost.mm. It must not link
+        //    UnityFramework (that would load the built-in engine at launch): it loads an engine itself, on demand.
+        string appSrc = Env("FORGE_APP") ?? throw new Exception("FORGE_APP not set");
+        string mainRel = File.Exists(Path.Combine(path, "MainApp", "main.mm")) ? "MainApp/main.mm" : "Classes/main.mm";
+        File.Copy(appSrc, Path.Combine(path, mainRel), true);
+        string mainGuid = proj.FindFileGuidByProjectPath(mainRel);
+        if (mainGuid == null) throw new Exception(mainRel + " not in the Xcode project");
+        proj.SetCompileFlagsForFile(app, mainGuid, new System.Collections.Generic.List<string> { "-fobjc-arc" });
+        proj.AddBuildProperty(app, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgehost.a");
+        proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lz");
+        proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lc++");
+        proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-Wl,-dead_strip_dylibs");
+        Log("launcher app: " + mainRel + " <- " + Path.GetFileName(appSrc));
 
         proj.WriteToFile(projPath);
         // Unity 2020.3 sets GCC_THUMB_SUPPORT = NO; Xcode 16 turns that into -mno-thumb, which clang rejects for arm64.
@@ -240,8 +255,11 @@ public static class LauncherBuild
         plist.root.SetBoolean("UIFileSharingEnabled", true);
         plist.root.SetBoolean("LSSupportsOpeningDocumentsInPlace", true);
         plist.root.SetBoolean("CADisableMinimumFrameDurationOnPhone", true);
+        string line = Env("FORGE_ENGINE_LINE") ?? string.Join(".", Application.unityVersion.Split('.').Take(2));
+        plist.root.SetString("ForgeEngineLine", line);
+        plist.root.SetString("ForgeEngineUnity", Application.unityVersion);
+        plist.root.SetString("ForgeEngineAccepts", Env("FORGE_ENGINE_ACCEPTS") ?? line);
         plist.WriteToFile(plistPath);
-        RedirectNativeLog(path);
         Log("Xcode project post-processed");
     }
 
@@ -272,41 +290,6 @@ extern ""C"" const char* UnityDataBundleDir()
             return;
         }
         throw new Exception("UnityDataBundleDir() definition not found in Classes/");
-    }
-
-    // stdout/stderr (Unity player log, Mono) -> Documents/player.log, previous run kept as player-prev.log
-    static void RedirectNativeLog(string path)
-    {
-        string mainPath = Path.Combine(path, "MainApp", "main.mm");
-        if (!File.Exists(mainPath)) mainPath = Path.Combine(path, "Classes", "main.mm");
-        string main = File.ReadAllText(mainPath);
-        const string hook = "static void ForgeRedirectNativeLog()";
-        if (main.Contains(hook)) return;
-        string fn = hook + @"
-{
-    NSString* docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-    if (docs == nil) return;
-    NSString* cur = [docs stringByAppendingPathComponent: @""player.log""];
-    NSString* prev = [docs stringByAppendingPathComponent: @""player-prev.log""];
-    NSFileManager* fm = [NSFileManager defaultManager];
-    [fm removeItemAtPath: prev error: nil];
-    [fm moveItemAtPath: cur toPath: prev error: nil];
-    if (freopen([cur fileSystemRepresentation], ""w"", stderr) != NULL)
-    {
-        setvbuf(stderr, NULL, _IONBF, 0);
-        dup2(fileno(stderr), fileno(stdout));
-        setvbuf(stdout, NULL, _IOLBF, 0);
-    }
-}
-
-";
-        int at = main.IndexOf("int main(", StringComparison.Ordinal);
-        if (at < 0) throw new Exception("main() not found in " + mainPath);
-        main = main.Insert(at, fn);
-        int brace = main.IndexOf('{', main.IndexOf("int main(", StringComparison.Ordinal));
-        main = main.Insert(brace + 1, "\n    ForgeRedirectNativeLog();");
-        if (!main.Contains("#include <stdio.h>")) main = "#include <stdio.h>\n#include <unistd.h>\n" + main;
-        File.WriteAllText(mainPath, main);
     }
 
     static void CopyDir(string src, string dst)
