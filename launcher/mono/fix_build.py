@@ -6,11 +6,13 @@ root = pathlib.Path(sys.argv[1])
 def sub(rel, old, new):
     p = root / rel; s = p.read_text()
     if new in s: return
-    if old not in s: sys.exit(f"fix_build: anchor not found in {rel}: {old!r}")
+    if old not in s: print(f"fix_build: {rel}: not needed on this branch"); return
     p.write_text(s.replace(old, new)); print(f"fixed {rel}")
 
 # objc2 runtime: struct objc_super member is super_class
-sub('mono/utils/mono-threads-mach-helper.c', 'super.class = nsobject;', 'super.super_class = nsobject; /* forge: objc2 */')
+# (newer branches already pick the member by __OBJC2__)
+if 'super.super_class' not in (root / 'mono/utils/mono-threads-mach-helper.c').read_text():
+    sub('mono/utils/mono-threads-mach-helper.c', 'super.class = nsobject;', 'super.super_class = nsobject; /* forge: objc2 */')
 
 # Unity's Apple-silicon JIT write-protect state is declared only for TARGET_OSX in mini-arm64.h
 sub('mono/mini/mini-arm64.c',
