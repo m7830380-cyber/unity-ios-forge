@@ -253,7 +253,7 @@ public static class LauncherBuild
         string plistPath = Path.Combine(path, "Info.plist");
         var plist = new PlistDocument();
         plist.ReadFromFile(plistPath);
-        plist.root.SetString("CFBundleDisplayName", "Forge");
+        plist.root.SetString("CFBundleDisplayName", "ReForge");
         plist.root.SetBoolean("UIFileSharingEnabled", true);
         plist.root.SetBoolean("LSSupportsOpeningDocumentsInPlace", true);
         plist.root.SetBoolean("CADisableMinimumFrameDurationOnPhone", true);

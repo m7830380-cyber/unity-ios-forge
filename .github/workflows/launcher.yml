@@ -92,8 +92,9 @@ jobs:
           OUT="$RUNNER_TEMP/forge-managed"; mkdir -p "$OUT"
           # Unity 2022+ engine modules are built against netstandard 2.1
           case "$ENGINE_LINE" in 2020.*|2021.*) TF=netstandard2.0;; *) TF=netstandard2.1;; esac
-          dotnet build shim/ForgeShim.csproj -c Release -p:TargetFramework=$TF -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
-          dotnet build mod/ForgeTouch.csproj -c Release -p:TargetFramework=$TF -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          sed -i '' "s#<TargetFramework>[^<]*<#<TargetFramework>$TF<#" shim/ForgeShim.csproj mod/ForgeTouch.csproj
+          dotnet build shim/ForgeShim.csproj -c Release -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          dotnet build mod/ForgeTouch.csproj -c Release -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b/convert" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           cp "$RUNNER_TEMP/b/shim/ForgeShim.dll" "$RUNNER_TEMP/b/mod/ForgeTouch.dll" "$OUT/"
           cp "$RUNNER_TEMP"/b/convert/ForgeConvert.dll "$RUNNER_TEMP"/b/convert/Mono.Cecil.dll "$RUNNER_TEMP"/b/convert/AssetsTools.NET.dll "$OUT/"
@@ -221,8 +222,8 @@ jobs:
           U="$APP/Frameworks/UnityFramework.framework/UnityFramework"
           nm -gU "$U" | grep -c " _il2cpp_" | xargs echo "il2cpp API exports:"
           nm -gU "$U" | grep -q "_mono_forge_wx_fault" && echo "Mono + W^X patch linked"
-          zip -qry ForgeLauncher.tipa Payload
-          ls -la ForgeLauncher.tipa
+          zip -qry ReForge.tipa Payload
+          ls -la ReForge.tipa
           echo "FORGE_APP_DIR=$RUNNER_TEMP/$APP" >> "$GITHUB_ENV"
 
       - name: Engine pack
@@ -251,12 +252,12 @@ jobs:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          NOTES="Forge launcher: import Windows Unity (Mono, 2019.4-2020.3) game zips and play them, converted on the phone. Unity ${{ steps.unity.outputs.unity_version }} iOS player on Mono JIT via the il2cpp shim. forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Install with TrollStore, open with JIT."
+          NOTES="ReForge: import Windows Unity (Mono, 2019.4-2020.3) game zips and play them, converted on the phone. Unity ${{ steps.unity.outputs.unity_version }} iOS player on Mono JIT via the il2cpp shim. forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Install with TrollStore, open with JIT."
           if [ "$BUILD_IPA" = 1 ]; then
             gh release view launcher --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
-              gh release create launcher --title "Forge launcher" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+              gh release create launcher --title "ReForge" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
             gh release edit launcher --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null
-            gh release upload launcher "$RUNNER_TEMP/ForgeLauncher.tipa" --clobber --repo "$PRIVATE_REPO"
+            gh release upload launcher "$RUNNER_TEMP/ReForge.tipa" --clobber --repo "$PRIVATE_REPO"
             echo "published"
           fi
           if [ -n "${{ steps.pack.outputs.zip }}" ]; then
