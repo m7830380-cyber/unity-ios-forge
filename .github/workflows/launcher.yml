@@ -115,6 +115,9 @@ jobs:
       - name: Shim
         run: |
           set -euo pipefail
+          grep -rl -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig" | xargs -r echo "mno-thumb in:"
+          grep -rl -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig" | xargs -r sed -i '' -e 's/ *"*-mno-thumb"*,*//g'
+          ! grep -rq -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig"
           M=xcode/Libraries/ForgeMono
           xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC \
             -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
