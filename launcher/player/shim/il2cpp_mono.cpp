@@ -249,12 +249,25 @@ bundle_dir (void)
 	return dir_of (exe);
 }
 
+// FORGE_CONVERT_DIR: a separately updated importer (ForgeConvert.dll + deps); used when it has ForgeConvert.dll
+static std::string g_convert_dir;
+
+static void
+pick_convert_dir (void)
+{
+	g_convert_dir.clear ();
+	const char *c = getenv ("FORGE_CONVERT_DIR");
+	if (c && *c && access ((std::string (c) + "/ForgeConvert.dll").c_str (), R_OK) == 0)
+		g_convert_dir = c;
+}
+
 static void
 set_search_path (void)
 {
-	std::string path = g_runtime_dir + ":" + g_forge_dir;
+	std::string forge = g_convert_dir.empty () ? g_forge_dir : g_convert_dir + ":" + g_forge_dir;
+	std::string path = g_runtime_dir + ":" + forge;
 	if (!g_game_managed.empty ())
-		path = g_runtime_dir + ":" + g_game_managed + ":" + g_forge_dir;
+		path = g_runtime_dir + ":" + g_game_managed + ":" + forge;
 	mono_set_assemblies_path (path.c_str ());
 }
 
@@ -358,7 +371,8 @@ static pthread_mutex_t g_convert_lock = PTHREAD_MUTEX_INITIALIZER;
 static int
 convert_in (MonoDomain *dom, int argc, const char **argv)
 {
-	std::string dll = g_forge_dir + "/ForgeConvert.dll";
+	std::string dll = (g_convert_dir.empty () ? g_forge_dir : g_convert_dir) + "/ForgeConvert.dll";
+	flog ("importer: %s", dll.c_str ());
 	MonoAssembly *a = mono_domain_assembly_open (dom, dll.c_str ());
 	if (!a) {
 		flog ("cannot load %s", dll.c_str ());
@@ -393,6 +407,8 @@ API int forge_convert_run (int argc, const char **argv)
 	if (!mono_ensure ("Forge"))
 		return -100;
 	pthread_mutex_lock (&g_convert_lock);
+	pick_convert_dir ();
+	set_search_path ();
 	mono_thread_attach (g_domain);
 	MonoDomain *child = mono_domain_create_appdomain ((char *) "ForgeImport", NULL);
 	int rc;

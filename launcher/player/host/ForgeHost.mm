@@ -452,6 +452,8 @@ LoadEngine (ForgeEngine *e)
 	if (g_engine)
 		return [g_engine.root isEqualToString: e.root] ? nil : @"switch";
 	setenv ("FORGE_ENGINE_ROOT", e.root.fileSystemRepresentation, 1);
+	// the importer can be updated on its own (forge-convert.zip): engines prefer it over their built-in copy
+	setenv ("FORGE_CONVERT_DIR", [ForgeDir () stringByAppendingPathComponent: @"Convert"].fileSystemRepresentation, 1);
 	void *h = dlopen (e.binary.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
 	if (!h) {
 		const char *err = dlerror ();
@@ -520,6 +522,44 @@ GitHubRequest (NSString *url, NSString *accept)
 - (void)download: (NSDictionary *)asset line: (NSString *)line;
 - (void)installZip: (NSString *)zip line: (NSString *)line deleteAfter: (BOOL)del;
 @end
+
+// The importer (ForgeConvert.dll + deps), published as forge-convert.zip next to the engines: fetched whenever the
+// asset changed, so converter fixes need no engine rebuild. Stamp = the asset's updated_at.
+static void
+UpdateConverter (NSDictionary *asset, NSURLSession *session)
+{
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSString *dir = [ForgeDir () stringByAppendingPathComponent: @"Convert"];
+	NSString *stampFile = [dir stringByAppendingPathComponent: @"stamp.txt"];
+	NSString *stamp = [NSString stringWithFormat: @"%@ %@", asset [@"updated_at"], asset [@"size"]];
+	NSString *have = [NSString stringWithContentsOfFile: stampFile encoding: NSUTF8StringEncoding error: nil];
+	if ([have isEqualToString: stamp] && [fm fileExistsAtPath: [dir stringByAppendingPathComponent: @"ForgeConvert.dll"]])
+		return;
+	NSMutableURLRequest *r = Token () ? GitHubRequest (asset [@"url"], @"application/octet-stream")
+	                                  : GitHubRequest (asset [@"browser_download_url"], @"application/octet-stream");
+	NSURLSessionDownloadTask *t = [session downloadTaskWithRequest: r completionHandler: ^(NSURL *loc, NSURLResponse *resp, NSError *error) {
+		NSInteger code = [resp isKindOfClass: NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *) resp).statusCode : 0;
+		if (!loc || code != 200) {
+			forge_import_log ("converter update: download failed (HTTP %ld)", (long) code);
+			return;
+		}
+		NSString *tmp = [ForgeDir () stringByAppendingPathComponent: @".convert-new"];
+		[fm removeItemAtPath: tmp error: nil];
+		[fm createDirectoryAtPath: tmp withIntermediateDirectories: YES attributes: nil error: nil];
+		char msg [256] = "";
+		if (forge_unzip_ex (loc.path.fileSystemRepresentation, tmp.fileSystemRepresentation, 0, msg, sizeof (msg)) != 0 ||
+		    ![fm fileExistsAtPath: [tmp stringByAppendingPathComponent: @"ForgeConvert.dll"]]) {
+			forge_import_log ("converter update: bad zip %s", msg);
+			[fm removeItemAtPath: tmp error: nil];
+			return;
+		}
+		[stamp writeToFile: [tmp stringByAppendingPathComponent: @"stamp.txt"] atomically: YES encoding: NSUTF8StringEncoding error: nil];
+		[fm removeItemAtPath: dir error: nil];
+		[fm moveItemAtPath: tmp toPath: dir error: nil];
+		forge_import_log ("converter updated (%s)", [asset [@"updated_at"] UTF8String]);
+	}];
+	[t resume];
+}
 
 @implementation ForgeDownloads
 + (instancetype)shared
@@ -1226,6 +1266,8 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 			    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern: @"^engine-(\\d+\\.\\d+(?:\\.\\d+[abfp]\\d+)?)\\.zip$" options: 0 error: nil];
 			    for (NSDictionary *a in rel [@"assets"]) {
 				    NSString *n = a [@"name"];
+				    if ([n isEqual: @"forge-convert.zip"])
+					    UpdateConverter (a, ForgeDownloads.shared.session);
 				    NSTextCheckingResult *m = [n isKindOfClass: NSString.class] ? [re firstMatchInString: n options: 0 range: NSMakeRange (0, n.length)] : nil;
 				    if (m)
 					    [cat addObject: @{ @"line": [n substringWithRange: [m rangeAtIndex: 1]], @"asset": a }];

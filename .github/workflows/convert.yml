@@ -1,0 +1,33 @@
+name: Converter
+# The on-device importer (launcher/convert) on its own: forge-convert.zip next to the engines in the private repo.
+# The app fetches it whenever it changed, so converter fixes need no engine rebuild. Open-source code only.
+on:
+  workflow_dispatch:
+  push:
+    paths: [launcher/convert/**, .github/workflows/convert.yml]
+permissions:
+  contents: read
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build
+        run: |
+          set -euo pipefail
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+          dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          mkdir -p "$RUNNER_TEMP/z"
+          cp "$RUNNER_TEMP"/b/ForgeConvert.dll "$RUNNER_TEMP"/b/Mono.Cecil.dll "$RUNNER_TEMP"/b/AssetsTools.NET.dll "$RUNNER_TEMP/z/"
+          (cd "$RUNNER_TEMP/z" && zip -q ../forge-convert.zip *)
+          ls -la "$RUNNER_TEMP/forge-convert.zip"
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: gh release upload engines "$RUNNER_TEMP/forge-convert.zip" --clobber --repo "$PRIVATE_REPO"

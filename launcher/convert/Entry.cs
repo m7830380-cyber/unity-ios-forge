@@ -127,8 +127,16 @@ namespace Forge.Convert
                     throw new UserError("This is an IL2CPP build (GameAssembly.dll): its C# code is compiled to Windows machine code and can't run here. Only Mono builds (with <Name>_Data/Managed/*.dll) work.");
                 if (!File.Exists(Path.Combine(data, "Managed", "Assembly-CSharp.dll")) && !Directory.GetFiles(Path.Combine(data, "Managed"), "*.dll").Any())
                     throw new UserError("No managed assemblies in <Name>_Data/Managed.");
-                if (File.Exists(Path.Combine(data, "data.unity3d")))
-                    throw new UserError("This game packs its data into data.unity3d (compressed player data), which this launcher can't convert yet.");
+                string packed = Path.Combine(data, "data.unity3d");
+                if (File.Exists(packed))
+                {
+                    // compressed player: unpack to loose files (what an uncompressed build has), then drop the archive
+                    try { PlayerBundle.Unpack(packed, data, (what, fr) => Native.Progress(what, 0.01f + 0.01f * fr)); }
+                    catch (InvalidDataException e) { throw new UserError(e.Message); }
+                    File.Delete(packed);
+                    if (!File.Exists(Path.Combine(data, "globalgamemanagers")))
+                        throw new UserError("data.unity3d unpacked, but it had no globalgamemanagers.");
+                }
                 var g = new GameInfo
                 {
                     Product = Path.GetFileName(data).Substring(0, Path.GetFileName(data).Length - "_Data".Length),
@@ -139,7 +147,7 @@ namespace Forge.Convert
                 g.Id = Sanitize(g.Product);
                 Native.Log($"game '{g.Product}', Unity {g.Unity} (era {g.Era ?? "?"}), recipes: {Recipes.Names(g)}");
                 if (g.Era != "u2020")
-                    throw new UserError($"{g.Product} uses Unity {g.Unity}. This launcher has the Unity 2020.3 engine; games from Unity 2019.4 - 2020.3 work. Support for {(g.Era == "u2022" ? "2021/2022" : g.Era == "u6000" ? "Unity 6" : "this version")} is coming as a second engine.");
+                    throw new UserError($"{g.Product} uses Unity {g.Unity}. The engine for it is installed, but the converter only handles Unity 2019.4 - 2020.3 game data so far (shaders changed in {(g.Era == "u2022" ? "2021/2022" : g.Era == "u6000" ? "Unity 6" : "this version")}). That converter is being built; it updates by itself, no reinstall needed.");
 
                 Shader2020.SetupCrashGuard(L.Games);
                 string gameDir = Path.Combine(L.Games, g.Id);
