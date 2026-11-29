@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds JITProbe.tipa (get-task-allow only) and JITProbe-DCS.tipa (+ dynamic-codesigning) into $1.
+# Builds JITProbe.tipa (get-task-allow only) into $1. (dynamic-codesigning is not grantable under TrollStore: such apps die at launch.)
 set -euo pipefail
 OUT=${1:?out dir}; HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
 SDK=$(xcrun -sdk iphoneos --show-sdk-path)
@@ -42,4 +42,3 @@ EN
   echo "built $1.tipa"
 }
 build JITProbe com.forge.jitprobe ""
-build JITProbe-DCS com.forge.jitprobe.dcs "<key>dynamic-codesigning</key><true/>"

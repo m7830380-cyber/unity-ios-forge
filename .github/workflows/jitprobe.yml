@@ -21,4 +21,4 @@ jobs:
         run: |
           gh release delete jitprobe -y --cleanup-tag 2>/dev/null || true
           gh release create jitprobe "$RUNNER_TEMP"/out/*.tipa -t "JIT probe" \
-            -n "Tests which executable-memory method works under TrollStore. Install both, open each once normally and once with TrollStore's Open with JIT, copy the results."
+            -n "Tests which executable-memory method works under TrollStore. Open it once normally and once with TrollStore's Open with JIT, copy the results."
