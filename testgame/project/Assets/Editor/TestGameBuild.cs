@@ -112,7 +112,7 @@ public static class TestGameBuild
 
         var game = new GameObject("Game");
         var tg = game.AddComponent<ForgeTestGame>();
-        tg.status = text; tg.spin = spin;
+        tg.status = text; tg.spin = System.Array.ConvertAll(spin, g => g.transform);
         var src = game.AddComponent<AudioSource>();
         src.clip = clip; src.loop = true; src.volume = 0.15f; src.playOnAwake = true;
 
