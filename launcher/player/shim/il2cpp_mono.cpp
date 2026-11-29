@@ -70,7 +70,6 @@ void GC_stop_world_external (void);
 void GC_start_world_external (void);
 uint32_t mono_type_get_attrs (MonoType *type);
 char *mono_type_get_name_full (MonoType *type, int format);
-MonoMethod *mono_reflection_method_get_method (MonoReflectionMethod *method);
 void *mono_thread_internal_current (void);
 int mono_runtime_set_main_args (int argc, char *argv[]);
 void mono_runtime_unhandled_exception_policy_set (int policy);
@@ -479,7 +478,8 @@ API bool il2cpp_method_has_attribute (const MonoMethod *m, MonoClass *attr)
 }
 API const MonoMethod *il2cpp_method_get_from_reflection (const MonoReflectionMethod *rm)
 {
-	return rm ? mono_reflection_method_get_method ((MonoReflectionMethod *) rm) : NULL;
+	// MonoReflectionMethod = { MonoObject object; MonoMethod *method; ... } (not exported by Unity's mono)
+	return rm ? *(MonoMethod * const *) ((const char *) rm + sizeof (MonoObject)) : NULL;
 }
 API MonoReflectionMethod *il2cpp_method_get_object (const MonoMethod *m, MonoClass *refclass)
 {
