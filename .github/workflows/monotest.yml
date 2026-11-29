@@ -1,0 +1,60 @@
+name: Mono JIT test app
+# Builds MonoJITTest.tipa: Unity's Mono (release mono-ios) + JitTest.dll, running on a game's own BCL.
+# The BCL comes from the game files, so the IPA only ever goes to the PRIVATE repo.
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: "game id whose BCL to use (release game-<id> in the private repo)"
+        default: ppg
+  push:
+    paths: [launcher/monotest/**, .github/workflows/monotest.yml]
+permissions:
+  contents: read
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+  GAME_ID: ${{ inputs.game || 'ppg' }}
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: brew install ldid >/dev/null 2>&1; dotnet --version
+      - name: Mono iOS libs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download mono-ios -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/m"
+          tar xzf "$RUNNER_TEMP"/m/*.tar.gz -C "$RUNNER_TEMP"
+      - name: BCL from game files (private)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release download "game-$GAME_ID" --repo "$PRIVATE_REPO" -D "$RUNNER_TEMP/g" >/dev/null
+          python3 - "$RUNNER_TEMP/g" "$RUNNER_TEMP/bcl" <<'PY'
+          import sys, zipfile, pathlib, re
+          src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          keep = re.compile(r'(^mscorlib|^System|^Mono\.|^netstandard|^Microsoft\.)[^/]*\.dll$')
+          n = 0
+          for z in src.glob('*.zip'):
+              for i in zipfile.ZipFile(z).infolist():
+                  name = i.filename; base = name.rsplit('/', 1)[-1]
+                  if i.is_dir(): continue
+                  if '/Managed/' in name and keep.match(base): out = dst / 'Managed' / base
+                  elif '/MonoBleedingEdge/etc/' in name: out = dst / 'etc' / name.split('/MonoBleedingEdge/etc/', 1)[1]
+                  else: continue
+                  out.parent.mkdir(parents=True, exist_ok=True); out.write_bytes(zipfile.ZipFile(z).read(i)); n += 1
+          print(f"bcl files: {n}")
+          PY
+      - name: Build
+        run: launcher/monotest/build.sh "$RUNNER_TEMP/mono-ios" "$RUNNER_TEMP/bcl" "$RUNNER_TEMP/MonoJITTest.tipa" 2>&1 | grep -v "warning:" | tail -20
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release view monotest --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create monotest --title "Mono JIT test" --notes "Open with TrollStore 'Open with JIT'." --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload monotest "$RUNNER_TEMP/MonoJITTest.tipa" --clobber --repo "$PRIVATE_REPO"
+          echo published

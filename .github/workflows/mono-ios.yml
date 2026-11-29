@@ -72,7 +72,7 @@ jobs:
           cp umono/mono/mini/.libs/libmono*-2.0.a "$D/lib/"
           cp umono/support/.libs/libMonoPosixHelper.a "$D/lib/" 2>/dev/null || true
           cp -R out/include/mono-2.0 "$D/include/" 2>/dev/null || true
-          for a in "$D"/lib/*.a; do nm -g "$a" 2>/dev/null | grep -q "mono_forge_wx_fault" && echo "$(basename $a): W^X patch present"; done
+          for a in "$D"/lib/*.a; do grep -q -a "_mono_forge_wx_fault" "$a" && echo "$(basename $a): W^X patch present"; done
           (cd "$RUNNER_TEMP" && tar czf mono-ios-arm64.tar.gz mono-ios)
           ls -la "$RUNNER_TEMP/mono-ios-arm64.tar.gz"
       - name: Publish release mono-ios
