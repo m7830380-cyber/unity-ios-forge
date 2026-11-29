@@ -11,3 +11,8 @@ def sub(rel, old, new):
 
 # objc2 runtime: struct objc_super member is super_class
 sub('mono/utils/mono-threads-mach-helper.c', 'super.class = nsobject;', 'super.super_class = nsobject; /* forge: objc2 */')
+
+# Unity's Apple-silicon JIT write-protect state is declared only for TARGET_OSX in mini-arm64.h
+sub('mono/mini/mini-arm64.c',
+    '#if defined(__APPLE__)\n__thread jit_protect_mode',
+    '#if defined(TARGET_OSX) /* forge */\n__thread jit_protect_mode')
