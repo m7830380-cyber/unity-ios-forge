@@ -29,6 +29,45 @@ namespace Forge.Convert
         /// Hardware tiers and the Metal code header, measured from the player's own Metal shaders.
         public int[] Tiers = { 0, 1, 2 };
         public static string DumpDir = Environment.GetEnvironmentVariable("FORGE_SHADER_DUMP");
+
+        // Crash guard: a native crash in HLSLcc takes the whole app down (no separate process on the phone). The program
+        // being translated is recorded first; the next import finds the record and skips that program.
+        static string inflightFile, skipFile;
+        static readonly HashSet<string> skip = new HashSet<string>();
+
+        public static void SetupCrashGuard(string dir)
+        {
+            inflightFile = Path.Combine(dir, ".hlslcc-inflight");
+            skipFile = Path.Combine(dir, ".hlslcc-skip");
+            try
+            {
+                if (File.Exists(inflightFile))
+                {
+                    string h = File.ReadAllText(inflightFile).Trim();
+                    if (h.Length > 0) File.AppendAllText(skipFile, h + "\n");
+                    File.Delete(inflightFile);
+                    Native.Log("the last import crashed in HLSLcc: that shader program will be skipped");
+                }
+                if (File.Exists(skipFile))
+                    foreach (var l in File.ReadAllLines(skipFile)) if (l.Trim().Length > 0) skip.Add(l.Trim());
+            }
+            catch (Exception e) { Native.Log("crash guard: " + e.Message); }
+        }
+
+        static string Hash(byte[] b)
+        {
+            using (var sha = System.Security.Cryptography.SHA1.Create()) return BitConverter.ToString(sha.ComputeHash(b)).Replace("-", "");
+        }
+
+        static bool TranslateGuarded(byte[] dxbc, out byte[] msl, out string json)
+        {
+            string h = inflightFile != null ? Hash(dxbc) : null;
+            if (h != null && skip.Contains(h)) { msl = null; json = "{\"ok\":0,\"err\":\"skipped: crashed HLSLcc before\",\"refl\":[]}"; return false; }
+            if (h != null) File.WriteAllText(inflightFile, h);
+            bool ok = Native.Translate(dxbc, HlslccFlags, out msl, out json);
+            if (h != null) File.Delete(inflightFile);
+            return ok;
+        }
         public byte[] CodeHeader;
 
         public sealed class Stats { public int Ok, Fail, Dropped, Instancing; public List<string> Msgs = new List<string>(); }
@@ -844,7 +883,7 @@ namespace Forge.Convert
                 {
                     if (DumpDir != null) File.WriteAllBytes(Path.Combine(DumpDir, "last.dxbc"), pl.Dxbc);
                     if (DumpDir != null) File.WriteAllText(Path.Combine(DumpDir, "last.txt"), name + " blob " + bi);
-                    if (!Native.Translate(pl.Dxbc, HlslccFlags, out var msl, out var json))
+                    if (!TranslateGuarded(pl.Dxbc, out var msl, out var json))
                     {
                         stats.Fail++;
                         if (stats.Msgs.Count < 20) stats.Msgs.Add($"[{name}] HLSLcc failed for blob {bi}: {Trunc(json, 200)}");

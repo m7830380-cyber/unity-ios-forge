@@ -141,6 +141,7 @@ namespace Forge.Convert
                 if (g.Era != "u2020")
                     throw new UserError($"{g.Product} uses Unity {g.Unity}. This launcher has the Unity 2020.3 engine; games from Unity 2019.4 - 2020.3 work. Support for {(g.Era == "u2022" ? "2021/2022" : g.Era == "u6000" ? "Unity 6" : "this version")} is coming as a second engine.");
 
+                Shader2020.SetupCrashGuard(L.Games);
                 string gameDir = Path.Combine(L.Games, g.Id);
                 if (Directory.Exists(gameDir)) Directory.Delete(gameDir, true);
                 Directory.CreateDirectory(gameDir);
