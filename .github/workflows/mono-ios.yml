@@ -46,9 +46,11 @@ jobs:
           FL="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -DHOST_IOS -DDISABLE_PROCESS_HANDLING=1 -D_XOPEN_SOURCE -D_DARWIN_C_SOURCE -DHAVE_LARGE_FILE_SUPPORT=1 -fexceptions -O2 -g -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=incompatible-pointer-types -Wno-deprecated-declarations"
           export CC="$CC_" CXX="$(xcrun -sdk iphoneos -f clang++)" CFLAGS="$FL" CXXFLAGS="$FL" CPPFLAGS="$FL" \
                  LDFLAGS="-arch arm64 -isysroot $SDK -framework CoreFoundation -lobjc -lc++"
+          # 2020.3 has bdwgc as its own switch (and the old Boehm off); 2021+ builds bdwgc as "boehm" (libmonoboehm)
+          if [ "${{ matrix.line }}" = 2020.3 ]; then GCF="--disable-boehm"; else GCF="--with-sgen=no"; fi
           NOCONFIGURE=1 ./autogen.sh >/dev/null
           ./configure --host=aarch64-apple-darwin10 --prefix="$PWD/../out" \
-            --disable-mcs-build --with-mcs-docs=no --with-glib=embedded --disable-nls --disable-btls --disable-boehm \
+            --disable-mcs-build --with-mcs-docs=no --with-glib=embedded --disable-nls --disable-btls $GCF \
             --with-monotouch=no --with-sigaltstack=no --disable-shared-handles --with-tls=pthread --without-ikvm-native \
             --disable-executables --disable-visibility-hidden --with-lazy-gc-thread-creation=yes --enable-dtrace=no \
             --enable-minimal=com,remoting,shared_perfcounters,attach,verifier,portability \
@@ -81,6 +83,7 @@ jobs:
         run: |
           D="$RUNNER_TEMP/mono-ios"; mkdir -p "$D/lib" "$D/include"
           cp umono/mono/mini/.libs/libmono*-2.0.a "$D/lib/"
+          [ -f "$D/lib/libmonobdwgc-2.0.a" ] || cp "$D/lib/libmonoboehm-2.0.a" "$D/lib/libmonobdwgc-2.0.a"
           cp umono/support/.libs/libMonoPosixHelper.a "$D/lib/" 2>/dev/null || true
           cp -R out/include/mono-2.0 "$D/include/" 2>/dev/null || true
           for a in "$D"/lib/*.a; do grep -q -a "_mono_forge_wx_fault" "$a" && echo "$(basename $a): W^X patch present"; done
