@@ -1,0 +1,73 @@
+name: Mono iOS (JIT)
+# Builds Unity's Mono fork (the runtime Unity 2020.3 Mono games ship with) for iOS arm64 with the JIT
+# enabled and the W^X page-flip patch (launcher/mono/patch_wx.py). Open-source output only.
+on:
+  workflow_dispatch:
+  push:
+    paths: [launcher/mono/**, .github/workflows/mono-ios.yml]
+permissions:
+  contents: write
+env:
+  MONO_REPO: https://github.com/Unity-Technologies/mono.git
+  MONO_SHA: cd43bde125114470b0199699e8d348615186c1c1   # unity-2020.3-mbe
+jobs:
+  mono:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: brew install autoconf automake libtool pkg-config >/dev/null 2>&1; which glibtoolize autoconf
+      - name: Fetch Unity mono
+        run: |
+          git init -q umono && cd umono
+          git remote add origin "$MONO_REPO"
+          git fetch -q --depth 1 origin "$MONO_SHA" && git checkout -q FETCH_HEAD
+          git -c url.https://.insteadof=git:// submodule update -q --init --depth 1 --recursive external/bdwgc
+          printf '#!/bin/sh\n' > scripts/update_submodules.sh
+          python3 "$GITHUB_WORKSPACE/launcher/mono/patch_wx.py" .
+      - name: Configure
+        working-directory: umono
+        run: |
+          SDK=$(xcrun -sdk iphoneos --show-sdk-path)
+          CC_="$(xcrun -sdk iphoneos -f clang)"
+          FL="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -DHOST_IOS -DDISABLE_PROCESS_HANDLING=1 -D_XOPEN_SOURCE -DHAVE_LARGE_FILE_SUPPORT=1 -fexceptions -O2 -g"
+          export CC="$CC_" CXX="$(xcrun -sdk iphoneos -f clang++)" CFLAGS="$FL" CXXFLAGS="$FL" CPPFLAGS="$FL" \
+                 LDFLAGS="-arch arm64 -isysroot $SDK -framework CoreFoundation -lobjc -lc++"
+          NOCONFIGURE=1 ./autogen.sh >/dev/null
+          ./configure --host=aarch64-apple-darwin10 --prefix="$PWD/../out" \
+            --disable-mcs-build --with-mcs-docs=no --with-glib=embedded --disable-nls --disable-btls \
+            --with-monotouch=no --with-sigaltstack=no --disable-shared-handles --with-tls=pthread --without-ikvm-native \
+            --disable-executables --disable-visibility-hidden --with-lazy-gc-thread-creation=yes --enable-dtrace=no \
+            --enable-minimal=com,remoting,shared_perfcounters,attach,verifier,portability \
+            mono_cv_uscore=yes cv_mono_sizeof_sunpath=104 mono_cv_sizeof_sunpath=104 ac_cv_c_bigendian=no \
+            ac_cv_func_posix_getpwuid_r=yes ac_cv_func_getpwuid_r=no ac_cv_func_backtrace_symbols=no ac_cv_func_finite=no \
+            ac_cv_header_curses_h=no ac_cv_header_localcharset_h=no ac_cv_header_sys_user_h=no ac_cv_func_fstatat=no \
+            ac_cv_func_readlinkat=no ac_cv_func_getentropy=no ac_cv_func_futimens=no ac_cv_func_utimensat=no \
+            ac_cv_func_shm_open_working_with_mmap=no ac_cv_func_preadv=no ac_cv_func_pwritev=no \
+            ac_cv_func_clock_nanosleep=no ac_cv_func_system=no > configure.log 2>&1 || { tail -60 configure.log; exit 1; }
+          grep -E "^#define (TARGET_IOS|TARGET_ARM64|HOST_IOS|DISABLE_JIT|HAVE_SIG_INFO)" config.h || true
+          grep -E "^#define DISABLE_JIT" config.h && { echo "JIT got disabled"; exit 1; } || true
+      - name: Build
+        working-directory: umono
+        run: |
+          make -j8 -C mono > make.log 2>&1 || { grep -n "error:" make.log | head -40; tail -40 make.log; exit 1; }
+          make -j8 -C support > make-support.log 2>&1 || { grep -n "error:" make-support.log | head -20; echo "support build failed (non-fatal)"; }
+          make -C mono install > /dev/null 2>&1 || true
+          ls -la mono/mini/.libs/*.a support/.libs/*.a 2>/dev/null
+      - name: Package
+        run: |
+          D="$RUNNER_TEMP/mono-ios"; mkdir -p "$D/lib" "$D/include"
+          cp umono/mono/mini/.libs/libmono*-2.0.a "$D/lib/"
+          cp umono/support/.libs/libMonoPosixHelper.a "$D/lib/" 2>/dev/null || true
+          cp -R out/include/mono-2.0 "$D/include/" 2>/dev/null || true
+          for a in "$D"/lib/*.a; do nm -g "$a" 2>/dev/null | grep -q "mono_forge_wx_fault" && echo "$(basename $a): W^X patch present"; done
+          (cd "$RUNNER_TEMP" && tar czf mono-ios-arm64.tar.gz mono-ios)
+          ls -la "$RUNNER_TEMP/mono-ios-arm64.tar.gz"
+      - name: Publish release mono-ios
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mono-ios -y --cleanup-tag 2>/dev/null || true
+          gh release create mono-ios "$RUNNER_TEMP/mono-ios-arm64.tar.gz" -t "Mono iOS arm64 (JIT)" \
+            -n "Unity mono unity-2020.3-mbe ($MONO_SHA) for iOS arm64, JIT enabled, W^X page-flip patch."
