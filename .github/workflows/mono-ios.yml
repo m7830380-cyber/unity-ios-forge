@@ -35,6 +35,8 @@ jobs:
           git fetch -q --depth 1 origin "$REF" && git checkout -q FETCH_HEAD
           echo "MONO_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           git -c url.https://.insteadof=git:// submodule update -q --init --depth 1 --recursive external/bdwgc
+          # 2021+: mono-native (System.Native) builds from corefx sources
+          [ "${{ matrix.line }}" = 2020.3 ] || git -c url.https://.insteadof=git:// submodule update -q --init --depth 1 external/corefx
           printf '#!/bin/sh\n' > scripts/update_submodules.sh
           python3 "$GITHUB_WORKSPACE/launcher/mono/patch_wx.py" .
           MONO_LINE="${{ matrix.line }}" python3 "$GITHUB_WORKSPACE/launcher/mono/fix_build.py" .
@@ -43,17 +45,20 @@ jobs:
         run: |
           SDK=$(xcrun -sdk iphoneos --show-sdk-path)
           CC_="$(xcrun -sdk iphoneos -f clang)"
-          FL="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -DHOST_IOS -DDISABLE_PROCESS_HANDLING=1 -D_XOPEN_SOURCE -D_DARWIN_C_SOURCE -DHAVE_LARGE_FILE_SUPPORT=1 -fexceptions -O2 -g -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=incompatible-pointer-types -Wno-deprecated-declarations"
+          FL="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -DHOST_IOS -DDISABLE_PROCESS_HANDLING=1 -D_XOPEN_SOURCE -D_DARWIN_C_SOURCE -DHAVE_LARGE_FILE_SUPPORT=1 -fexceptions -O2 -g $STD -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=incompatible-pointer-types -Wno-deprecated-declarations"
           export CC="$CC_" CXX="$(xcrun -sdk iphoneos -f clang++)" CFLAGS="$FL" CXXFLAGS="$FL" CPPFLAGS="$FL" \
                  LDFLAGS="-arch arm64 -isysroot $SDK -framework CoreFoundation -lobjc -lc++"
           # 2020.3 has bdwgc as its own switch (and the old Boehm off); 2021+ builds bdwgc as "boehm" (libmonoboehm)
-          if [ "${{ matrix.line }}" = 2020.3 ]; then GCF="--disable-boehm"; else GCF="--with-sgen=no"; fi
+          # 2021+: C11 (autoconf 2.72 picks C23, where bool is a keyword: breaks the icall signature macros);
+          # remoting stays (Unity's runtime code uses the proxy classes)
+          if [ "${{ matrix.line }}" = 2020.3 ]; then GCF="--disable-boehm"; MIN=com,remoting,shared_perfcounters,attach,verifier,portability; STD=""
+          else GCF="--with-sgen=no"; MIN=com,shared_perfcounters,attach,verifier,portability; STD="-std=gnu11"; fi
           NOCONFIGURE=1 ./autogen.sh >/dev/null
           ./configure --host=aarch64-apple-darwin10 --prefix="$PWD/../out" \
             --disable-mcs-build --with-mcs-docs=no --with-glib=embedded --disable-nls --disable-btls $GCF \
             --with-monotouch=no --with-sigaltstack=no --disable-shared-handles --with-tls=pthread --without-ikvm-native \
             --disable-executables --disable-visibility-hidden --with-lazy-gc-thread-creation=yes --enable-dtrace=no \
-            --enable-minimal=com,remoting,shared_perfcounters,attach,verifier,portability \
+            --enable-minimal=$MIN \
             mono_cv_uscore=yes cv_mono_sizeof_sunpath=104 mono_cv_sizeof_sunpath=104 ac_cv_c_bigendian=no \
             ac_cv_func_posix_getpwuid_r=yes ac_cv_func_getpwuid_r=no ac_cv_func_backtrace_symbols=no ac_cv_func_finite=no \
             ac_cv_header_curses_h=no ac_cv_header_localcharset_h=no ac_cv_header_sys_user_h=no ac_cv_func_fstatat=no \
