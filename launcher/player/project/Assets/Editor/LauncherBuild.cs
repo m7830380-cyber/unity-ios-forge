@@ -1,0 +1,272 @@
+using System;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.Callbacks;
+using UnityEditor.iOS.Xcode;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+// Builds the launcher player: the stock Unity 2020.3 iOS (IL2CPP) player, with libil2cpp and the generated
+// IL2CPP code taken out of the Xcode project and replaced by the il2cpp->Mono shim + Unity's Mono (JIT).
+// Environment (set by .github/workflows/launcher.yml):
+//   LAUNCHER_OUT   Xcode project output dir
+//   MONO_IOS_DIR   extracted mono-ios release (lib/*.a, include/mono-2.0)
+//   FORGE_SHIM     launcher/player/shim/il2cpp_mono.cpp
+public static class LauncherBuild
+{
+    const string ScenePath = "Assets/Scenes/Boot.unity";
+
+    static string Env(string k, string d = null)
+    {
+        var v = Environment.GetEnvironmentVariable(k);
+        return string.IsNullOrEmpty(v) ? d : v;
+    }
+
+    static void Log(string m) { Debug.Log("[LauncherBuild] " + m); }
+
+    public static void Build()
+    {
+        EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.iOS, BuildTarget.iOS);
+        MakeScene();
+
+        var g = BuildTargetGroup.iOS;
+        PlayerSettings.companyName = "Forge";
+        PlayerSettings.productName = "Forge";
+        PlayerSettings.bundleVersion = "0.1";
+        PlayerSettings.iOS.buildNumber = Env("GITHUB_RUN_NUMBER", "1");
+        PlayerSettings.SetApplicationIdentifier(g, "com.forge.launcher");
+        PlayerSettings.SetScriptingBackend(g, ScriptingImplementation.IL2CPP);
+        PlayerSettings.SetApiCompatibilityLevel(g, ApiCompatibilityLevel.NET_4_6);
+        PlayerSettings.SetManagedStrippingLevel(g, ManagedStrippingLevel.Low);
+        PlayerSettings.SetIl2CppCompilerConfiguration(g, Il2CppCompilerConfiguration.Release);
+        PlayerSettings.stripEngineCode = false;          // every engine class registered: game data may use any
+        PlayerSettings.allowUnsafeCode = true;
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.iOS, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.iOS, new[] { GraphicsDeviceType.Metal });
+        PlayerSettings.colorSpace = ColorSpace.Linear;
+        PlayerSettings.MTRendering = true;
+        PlayerSettings.iOS.targetOSVersionString = "15.0";
+        PlayerSettings.iOS.sdkVersion = iOSSdkVersion.DeviceSDK;
+        PlayerSettings.iOS.targetDevice = iOSTargetDevice.iPhoneAndiPad;
+        PlayerSettings.iOS.requiresFullScreen = true;
+        PlayerSettings.iOS.hideHomeButton = true;
+        PlayerSettings.iOS.appleEnableAutomaticSigning = false;
+        PlayerSettings.iOS.scriptCallOptimization = ScriptCallOptimizationLevel.SlowAndSafe;
+        PlayerSettings.statusBarHidden = true;
+        PlayerSettings.defaultInterfaceOrientation = UIOrientation.AutoRotation;
+        PlayerSettings.allowedAutorotateToLandscapeLeft = true;
+        PlayerSettings.allowedAutorotateToLandscapeRight = true;
+        PlayerSettings.allowedAutorotateToPortrait = false;
+        PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
+        try { PlayerSettings.SplashScreen.show = false; } catch (Exception e) { Log("splash: " + e.Message); }
+        PlayerSettings.usePlayerLog = true;
+        PlayerSettings.enableCrashReportAPI = false;     // its signal handlers would sit in front of Mono's
+        PlayerSettings.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
+        PlayerSettings.SetStackTraceLogType(LogType.Exception, StackTraceLogType.ScriptOnly);
+
+        Log("Unity " + Application.unityVersion);
+        var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+        {
+            scenes = new[] { ScenePath },
+            locationPathName = Env("LAUNCHER_OUT", "Build/iOS"),
+            target = BuildTarget.iOS,
+            targetGroup = g,
+            options = BuildOptions.None,
+        });
+        Log("result: " + report.summary.result + " errors=" + report.summary.totalErrors);
+        if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
+            EditorApplication.Exit(1);
+    }
+
+    static void MakeScene()
+    {
+        Directory.CreateDirectory("Assets/Scenes");
+        var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+        var cam = Camera.main;
+        cam.transform.position = new Vector3(0, 3, -8);
+        cam.transform.rotation = Quaternion.Euler(15, 0, 0);
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = new Color(0.12f, 0.14f, 0.2f);
+
+        var ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+        ground.transform.localScale = new Vector3(2, 1, 2);
+        var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        cube.transform.position = new Vector3(0, 1.5f, 0);
+        UnityEngine.Object.DestroyImmediate(cube.GetComponent<BoxCollider>());
+        var ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        ball.transform.localScale = Vector3.one * 0.6f;
+        ball.AddComponent<Rigidbody>();
+        ball.SetActive(false);
+
+        var probeType = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a => a.GetType("ForgeProbe")).FirstOrDefault(t => t != null);
+        if (probeType == null) throw new Exception("ForgeProbe script not compiled");
+        var probe = new GameObject("Probe").AddComponent(probeType);
+        var so = new SerializedObject(probe);
+        so.FindProperty("cube").objectReferenceValue = cube.transform;
+        so.FindProperty("ball").objectReferenceValue = ball;
+        so.ApplyModifiedPropertiesWithoutUndo();
+
+        EditorSceneManager.SaveScene(scene, ScenePath);
+        EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
+    }
+
+    // ------------------------------------------------------------------ Xcode project: IL2CPP out, Mono in
+    [PostProcessBuild(100)]
+    public static void OnPostprocess(BuildTarget target, string path)
+    {
+        if (target != BuildTarget.iOS) return;
+        string monoDir = Env("MONO_IOS_DIR") ?? throw new Exception("MONO_IOS_DIR not set");
+        string shim = Env("FORGE_SHIM") ?? throw new Exception("FORGE_SHIM not set");
+
+        // 1. IL2CPP runtime + generated code: emptied (files stay in the project, compile to nothing).
+        //    UnityClassRegistration.cpp is engine class/module registration and stays.
+        int emptied = 0;
+        foreach (var dir in new[] { "Libraries/libil2cpp", "Classes/Native", "Il2CppOutputProject" })
+        {
+            string d = Path.Combine(path, dir);
+            if (!Directory.Exists(d)) continue;
+            foreach (var f in Directory.GetFiles(d, "*", SearchOption.AllDirectories))
+            {
+                string ext = Path.GetExtension(f).ToLowerInvariant();
+                if (ext != ".cpp" && ext != ".c" && ext != ".mm" && ext != ".m" && ext != ".s") continue;
+                string name = Path.GetFileName(f);
+                if (name == "UnityClassRegistration.cpp" || name == "UnityICallRegistration.cpp") continue;
+                File.WriteAllText(f, "");
+                emptied++;
+            }
+        }
+        Log("IL2CPP sources emptied: " + emptied);
+
+        // 2. Mono: static lib + headers + the shim
+        string monoOut = Path.Combine(path, "Libraries", "ForgeMono");
+        Directory.CreateDirectory(monoOut);
+        File.Copy(Path.Combine(monoDir, "lib", "libmonobdwgc-2.0.a"), Path.Combine(monoOut, "libmonobdwgc-2.0.a"), true);
+        CopyDir(Path.Combine(monoDir, "include", "mono-2.0"), Path.Combine(monoOut, "include"));
+        File.Copy(shim, Path.Combine(monoOut, "il2cpp_mono.cpp"), true);
+
+        string projPath = PBXProject.GetPBXProjectPath(path);
+        var proj = new PBXProject();
+        proj.ReadFromFile(projPath);
+        string app = proj.GetUnityMainTargetGuid(), fw = proj.GetUnityFrameworkTargetGuid();
+        string shimGuid = proj.AddFile("Libraries/ForgeMono/il2cpp_mono.cpp", "Libraries/ForgeMono/il2cpp_mono.cpp", PBXSourceTree.Source);
+        proj.AddFileToBuild(fw, shimGuid);
+        proj.AddBuildProperty(fw, "HEADER_SEARCH_PATHS", "$(SRCROOT)/Libraries/ForgeMono/include");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmonobdwgc-2.0.a");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-liconv");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lz");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lc++");
+        foreach (var guid in new[] { app, fw })
+        {
+            proj.SetBuildProperty(guid, "CODE_SIGNING_ALLOWED", "NO");
+            proj.SetBuildProperty(guid, "CODE_SIGNING_REQUIRED", "NO");
+            proj.SetBuildProperty(guid, "CODE_SIGN_IDENTITY", "");
+            proj.SetBuildProperty(guid, "IPHONEOS_DEPLOYMENT_TARGET", "15.0");
+            proj.SetBuildProperty(guid, "ENABLE_BITCODE", "NO");
+            proj.SetBuildProperty(guid, "GCC_TREAT_WARNINGS_AS_ERRORS", "NO");
+            proj.AddBuildProperty(guid, "WARNING_CFLAGS", "-Wno-error");
+        }
+
+        // 3. Mono runtime files in the app bundle: class libraries + config from this editor's Mono, iOS UnityEngine
+        //    modules (unstripped, the managed side of exactly this player build).
+        string rt = Path.Combine(path, "MonoRuntime");
+        string managed = Path.Combine(rt, "Managed");
+        Directory.CreateDirectory(managed);
+        string mbe = Path.Combine(EditorApplication.applicationContentsPath, "MonoBleedingEdge");
+        string bcl = new[] { "unityjit-macos", "unityjit", "4.5" }.Select(p => Path.Combine(mbe, "lib", "mono", p))
+            .FirstOrDefault(p => File.Exists(Path.Combine(p, "mscorlib.dll")));
+        if (bcl == null) throw new Exception("no Mono class library profile in " + mbe);
+        int nb = 0;
+        foreach (var f in Directory.GetFiles(bcl, "*.dll")) { File.Copy(f, Path.Combine(managed, Path.GetFileName(f)), true); nb++; }
+        string facades = Path.Combine(bcl, "Facades");
+        if (Directory.Exists(facades))
+            foreach (var f in Directory.GetFiles(facades, "*.dll"))
+                if (!File.Exists(Path.Combine(managed, Path.GetFileName(f)))) { File.Copy(f, Path.Combine(managed, Path.GetFileName(f))); nb++; }
+        CopyDir(Path.Combine(mbe, "etc"), Path.Combine(rt, "etc"));
+        string engine = Path.Combine(BuildPipeline.GetPlaybackEngineDirectory(BuildTarget.iOS, BuildOptions.None),
+            "Variations", "il2cpp", "Releasearm64_managed");
+        int ne = 0;
+        foreach (var f in Directory.GetFiles(engine, "*.dll")) { File.Copy(f, Path.Combine(managed, Path.GetFileName(f)), true); ne++; }
+        Log($"Mono runtime: {nb} class library assemblies from {Path.GetFileName(bcl)}, {ne} UnityEngine modules");
+        string rtGuid = proj.AddFolderReference("MonoRuntime", "MonoRuntime", PBXSourceTree.Source);
+        proj.AddFileToBuild(app, rtGuid);
+
+        // 4. The player's own script assemblies (IL, not IL2CPP output) go where game assemblies will go: Data/Managed
+        string gameManaged = Path.Combine(path, "Data", "Managed");
+        Directory.CreateDirectory(gameManaged);
+        int ns = 0;
+        foreach (var src in new[] { "Library/PlayerScriptAssemblies", "Temp/StagingArea/Data/Managed" })
+        {
+            if (!Directory.Exists(src)) continue;
+            foreach (var f in Directory.GetFiles(src, "*.dll"))
+            {
+                string n = Path.GetFileName(f);
+                if (n.StartsWith("UnityEngine") || File.Exists(Path.Combine(managed, n))) continue;
+                if (File.Exists(Path.Combine(gameManaged, n))) continue;
+                File.Copy(f, Path.Combine(gameManaged, n));
+                ns++;
+            }
+        }
+        Log("script assemblies in Data/Managed: " + ns);
+
+        proj.WriteToFile(projPath);
+
+        // 5. Info.plist: Files-app access to Documents (logs now, game imports later)
+        string plistPath = Path.Combine(path, "Info.plist");
+        var plist = new PlistDocument();
+        plist.ReadFromFile(plistPath);
+        plist.root.SetString("CFBundleDisplayName", "Forge");
+        plist.root.SetBoolean("UIFileSharingEnabled", true);
+        plist.root.SetBoolean("LSSupportsOpeningDocumentsInPlace", true);
+        plist.root.SetBoolean("CADisableMinimumFrameDurationOnPhone", true);
+        plist.WriteToFile(plistPath);
+        RedirectNativeLog(path);
+        Log("Xcode project post-processed");
+    }
+
+    // stdout/stderr (Unity player log, Mono) -> Documents/player.log, previous run kept as player-prev.log
+    static void RedirectNativeLog(string path)
+    {
+        string mainPath = Path.Combine(path, "MainApp", "main.mm");
+        if (!File.Exists(mainPath)) mainPath = Path.Combine(path, "Classes", "main.mm");
+        string main = File.ReadAllText(mainPath);
+        const string hook = "static void ForgeRedirectNativeLog()";
+        if (main.Contains(hook)) return;
+        string fn = hook + @"
+{
+    NSString* docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (docs == nil) return;
+    NSString* cur = [docs stringByAppendingPathComponent: @""player.log""];
+    NSString* prev = [docs stringByAppendingPathComponent: @""player-prev.log""];
+    NSFileManager* fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath: prev error: nil];
+    [fm moveItemAtPath: cur toPath: prev error: nil];
+    if (freopen([cur fileSystemRepresentation], ""w"", stderr) != NULL)
+    {
+        setvbuf(stderr, NULL, _IONBF, 0);
+        dup2(fileno(stderr), fileno(stdout));
+        setvbuf(stdout, NULL, _IOLBF, 0);
+    }
+}
+
+";
+        int at = main.IndexOf("int main(", StringComparison.Ordinal);
+        if (at < 0) throw new Exception("main() not found in " + mainPath);
+        main = main.Insert(at, fn);
+        int brace = main.IndexOf('{', main.IndexOf("int main(", StringComparison.Ordinal));
+        main = main.Insert(brace + 1, "\n    ForgeRedirectNativeLog();");
+        if (!main.Contains("#include <stdio.h>")) main = "#include <stdio.h>\n#include <unistd.h>\n" + main;
+        File.WriteAllText(mainPath, main);
+    }
+
+    static void CopyDir(string src, string dst)
+    {
+        Directory.CreateDirectory(dst);
+        foreach (var d in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(d.Replace(src, dst));
+        foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            File.Copy(f, f.Replace(src, dst), true);
+    }
+}

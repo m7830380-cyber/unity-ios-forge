@@ -1,0 +1,179 @@
+name: Launcher player
+# Builds the launcher player: Unity 2020.3 iOS player whose IL2CPP runtime is replaced by the il2cpp->Mono shim
+# (launcher/player/shim) on Unity's Mono with the JIT (release mono-ios). No game files are involved.
+# The IPA goes to the private repo (release `launcher`) next to the other device builds.
+on:
+  workflow_dispatch:
+  push:
+    paths: [launcher/player/**, .github/workflows/launcher.yml]
+permissions:
+  contents: read
+concurrency:
+  group: launcher
+  cancel-in-progress: true
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+  UNITY_WANT: 2020.3.48f1
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve Unity
+        id: unity
+        run: python3 ci/resolve_unity.py "$UNITY_WANT" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore Unity
+        id: unity-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /Applications/Unity
+          key: unity-${{ steps.unity.outputs.unity_version }}-ios-${{ steps.unity.outputs.unity_arch }}-v1
+
+      - name: Install Unity + iOS support
+        if: steps.unity-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/editor.pkg" "${{ steps.unity.outputs.unity_editor_url }}" &
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ios.pkg" "${{ steps.unity.outputs.unity_ios_url }}" &
+          wait
+          sudo installer -pkg "$RUNNER_TEMP/editor.pkg" -target / >/dev/null
+          sudo installer -pkg "$RUNNER_TEMP/ios.pkg" -target / >/dev/null
+          rm -f "$RUNNER_TEMP/editor.pkg" "$RUNNER_TEMP/ios.pkg"
+          sudo chown -R "$(whoami)" /Applications/Unity
+
+      - name: Save Unity
+        if: steps.unity-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /Applications/Unity
+          key: unity-${{ steps.unity.outputs.unity_version }}-ios-${{ steps.unity.outputs.unity_arch }}-v1
+
+      - name: Tools
+        run: |
+          [ "${{ steps.unity.outputs.unity_arch }}" = x64 ] && { sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true; }
+          brew install ldid >/dev/null 2>&1
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "${XC:-$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)}"
+          xcodebuild -version | head -1
+
+      - name: Mono iOS libs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download mono-ios -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/m"
+          tar xzf "$RUNNER_TEMP"/m/*.tar.gz -C "$RUNNER_TEMP"
+          ls "$RUNNER_TEMP/mono-ios/lib"
+
+      - name: Activate Unity
+        timeout-minutes: 12
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          set +e
+          SERIAL=$(printf '%s' "$UNITY_LICENSE" | python3 -c "import sys,re,base64; d=re.search(r'<DeveloperData Value=\"([^\"]+)\"',sys.stdin.read()).group(1); print(base64.b64decode(d)[4:].decode())")
+          [ -n "$SERIAL" ] || { echo "could not read the serial from UNITY_LICENSE"; exit 1; }
+          echo "::add-mask::$SERIAL"
+          mkdir -p "$RUNNER_TEMP/activate-project"
+          for d in "/Library/Application Support/Unity" "/Library/Application Support/Unity/licenses" "$HOME/Library/Unity/licenses"; do
+            sudo mkdir -p "$d"; sudo chown -R "$(whoami)" "$d"; sudo chmod -R 775 "$d"
+          done
+          sudo chown -R "$(whoami)" "$HOME/Library/Unity" "/Library/Application Support/Unity"
+          mkdir -p "$HOME/Library/Unity/cache"
+          OK="License activated successfully|license is already valid and activated|Successfully activated"
+          for attempt in 1 2; do
+            ci/unity.sh "$RUNNER_TEMP/activate.log" 240 "$OK" -quit -serial "$SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -projectPath "$RUNNER_TEMP/activate-project"
+            rc=$?
+            echo "attempt $attempt: exit code $rc"
+            [ $rc = 0 ] && break
+          done
+          exit $rc
+
+      - name: Unity build (Xcode project)
+        timeout-minutes: 90
+        env:
+          LAUNCHER_OUT: ${{ github.workspace }}/xcode
+          MONO_IOS_DIR: ${{ runner.temp }}/mono-ios
+          FORGE_SHIM: ${{ github.workspace }}/launcher/player/shim/il2cpp_mono.cpp
+        run: |
+          set +e
+          P=launcher/player/project
+          printf 'm_EditorVersion: %s\nm_EditorVersionWithRevision: %s (%s)\n' "${{ steps.unity.outputs.unity_version }}" \
+            "${{ steps.unity.outputs.unity_version }}" "${{ steps.unity.outputs.unity_changeset }}" > $P/ProjectSettings/ProjectVersion.txt
+          ci/unity.sh "$RUNNER_TEMP/unity.log" 5000 "" -quit -projectPath "$PWD/$P" -buildTarget iOS -executeMethod LauncherBuild.Build
+          rc=$?
+          grep -n "\[LauncherBuild\]" "$RUNNER_TEMP/unity.log" | cut -c1-240
+          echo "---- errors"; grep -n -i -E "error CS|BuildFailedException|Exception:|il2cpp.*error" "$RUNNER_TEMP/unity.log" | grep -v -i warning | cut -c1-240 | head -40
+          [ -f xcode/Unity-iPhone.xcodeproj/project.pbxproj ] || { echo "no Xcode project"; tail -n 60 "$RUNNER_TEMP/unity.log" | cut -c1-240; exit 1; }
+          echo "Classes/Native: $(ls xcode/Classes/Native | wc -l) files; Data: $(ls xcode/Data | tr '\n' ' ')"
+          exit $rc
+
+      - name: Return Unity license
+        if: always()
+        timeout-minutes: 4
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          ls -d /Applications/Unity/Unity.app /Applications/Unity/*/Unity.app >/dev/null 2>&1 || exit 0
+          ci/unity.sh "$RUNNER_TEMP/return.log" 150 "" -quit -returnlicense -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
+
+      - name: Xcode build
+        run: |
+          cd xcode
+          set +e
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
+            -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            ENABLE_BITCODE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+          rc=$?
+          grep -E "error:|Undefined symbol|duplicate symbol|\*\* BUILD" "$RUNNER_TEMP/xcodebuild.log" | sort -u | cut -c1-240 | head -n 80
+          grep -A3 "Undefined symbols" "$RUNNER_TEMP/xcodebuild.log" | head -40
+          exit $rc
+
+      - name: Fakesign + IPA
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd" -name '*.app' -path '*Release-iphoneos*' | head -n 1)"
+          cd "$RUNNER_TEMP"; rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          APP="Payload/$(basename "$APP")"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          sed "s/FORGE_BUNDLE_ID/com.forge.launcher/" "$GITHUB_WORKSPACE/shell/ent.plist" > ent.plist
+          for fw in "$APP"/Frameworks/*.framework; do [ -d "$fw" ] && ldid -S "$fw/$(basename "$fw" .framework)"; done
+          ldid -Sent.plist "$APP/$EXE"
+          echo "MonoRuntime: $(ls "$APP/MonoRuntime/Managed" | wc -l) assemblies; Data/Managed: $(ls "$APP/Data/Managed" | tr '\n' ' ')"
+          U="$APP/Frameworks/UnityFramework.framework/UnityFramework"
+          nm -gU "$U" | grep -c " _il2cpp_" | xargs echo "il2cpp API exports:"
+          nm -gU "$U" | grep -q "_mono_forge_wx_fault" && echo "Mono + W^X patch linked"
+          zip -qry ForgeLauncher.tipa Payload
+          ls -la ForgeLauncher.tipa
+
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="Launcher player (boot test): Unity ${{ steps.unity.outputs.unity_version }} iOS player on Mono JIT via the il2cpp shim. forge ${GITHUB_SHA::7}, run ${{ github.run_number }}. Install with TrollStore, open with JIT."
+          gh release view launcher --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create launcher --title "Forge launcher" --notes "$NOTES" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release edit launcher --notes "$NOTES" --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload launcher "$RUNNER_TEMP/ForgeLauncher.tipa" --clobber --repo "$PRIVATE_REPO"
+          echo "published"
+
+      - name: Logs (private repo)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set +e
+          cd "$RUNNER_TEMP"; mkdir -p logs
+          cp unity.log xcodebuild.log logs/ 2>/dev/null
+          [ -n "$(ls logs)" ] || exit 0
+          zip -qr launcher-logs.zip logs
+          gh release view launcher-logs --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create launcher-logs --title "launcher build logs" --notes "unity + xcodebuild logs of the last launcher build" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload launcher-logs launcher-logs.zip --clobber --repo "$PRIVATE_REPO"
