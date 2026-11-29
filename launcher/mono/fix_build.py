@@ -25,6 +25,6 @@ import os
 if os.environ.get('MONO_LINE', '2020.3') != '2020.3':
     p = root / 'configure.ac'; s = p.read_text()
     if 'forge: no -Werror' not in s:
-        i = s.rindex('\nAC_OUTPUT')
+        i = s.index('\nAC_SUBST(CFLAGS)\n')
         s = s[:i] + '\n# forge: no -Werror\nCFLAGS="$CFLAGS -Wno-error"\nCXXFLAGS="$CXXFLAGS -Wno-error"\n' + s[i:]
         p.write_text(s); print("fixed configure.ac (-Wno-error)")
