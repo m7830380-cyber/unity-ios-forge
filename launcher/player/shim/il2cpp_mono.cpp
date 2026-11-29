@@ -69,13 +69,18 @@ void mono_gc_wbarrier_set_field (MonoObject *obj, void *field_ptr, MonoObject *v
 void GC_stop_world_external (void);
 void GC_start_world_external (void);
 uint32_t mono_type_get_attrs (MonoType *type);
-char *mono_type_get_name_full (MonoType *type, int format);
+// declared with an enum in newer headers: bind by symbol name to stay type-agnostic
+char *forge_type_name_full (MonoType *type, int format) __asm__("_mono_type_get_name_full");
 void *mono_thread_internal_current (void);
 int mono_runtime_set_main_args (int argc, char *argv[]);
 void mono_runtime_unhandled_exception_policy_set (int policy);
 MonoArray *mono_custom_attrs_construct (MonoCustomAttrInfo *cinfo);
 // Forge W^X arena (launcher/mono/patch_wx.py)
 void mono_forge_code_arena_info (void **start, size_t *size, size_t *used);
+static inline void forge_setref (MonoArray *a, uintptr_t i, void *v)
+{
+	mono_gc_wbarrier_set_arrayref (a, mono_array_addr_with_size (a, sizeof (void *), i), (MonoObject *) v);
+}
 // Unity trampoline
 const char *UnityDataBundleDir (void);
 }
@@ -352,7 +357,7 @@ convert_in (MonoDomain *dom, int argc, const char **argv)
 	}
 	MonoArray *arr = mono_array_new (dom, mono_get_string_class (), (uintptr_t) argc);
 	for (int i = 0; i < argc; i++)
-		mono_array_setref (arr, i, mono_string_new (dom, argv [i]));
+		forge_setref (arr, i, mono_string_new (dom, argv [i]));
 	void *args [1] = { arr };
 	MonoObject *exc = NULL;
 	MonoObject *ret = mono_runtime_invoke (m, NULL, args, &exc);
@@ -658,7 +663,7 @@ API MonoObject *il2cpp_runtime_invoke_convert_args (const MonoMethod *m, void *o
 		*exc = NULL;
 	MonoArray *arr = mono_array_new (D (), mono_get_object_class (), n);
 	for (int i = 0; i < n; i++)
-		mono_array_setref (arr, i, params [i]);
+		forge_setref (arr, i, params [i]);
 	return mono_runtime_invoke_array ((MonoMethod *) m, this_arg (m, obj), arr, exc);
 }
 
@@ -692,11 +697,11 @@ API uint32_t il2cpp_type_get_attrs (const MonoType *t) { return mono_type_get_at
 API bool il2cpp_type_is_static (const MonoType *t) { return (mono_type_get_attrs ((MonoType *) t) & 0x10) != 0; }
 API bool il2cpp_type_is_pointer_type (const MonoType *t) { return mono_type_get_type ((MonoType *) t) == MONO_TYPE_PTR; }
 API bool il2cpp_type_equals (const MonoType *a, const MonoType *b) { return mono_metadata_type_equal ((MonoType *) a, (MonoType *) b); }
-API char *il2cpp_type_get_name (const MonoType *t) { return mono_type_get_name_full ((MonoType *) t, 0 /* IL */); }
-API char *il2cpp_type_get_assembly_qualified_name (const MonoType *t) { return mono_type_get_name_full ((MonoType *) t, 3); }
+API char *il2cpp_type_get_name (const MonoType *t) { return forge_type_name_full ((MonoType *) t, 0 /* IL */); }
+API char *il2cpp_type_get_assembly_qualified_name (const MonoType *t) { return forge_type_name_full ((MonoType *) t, 3); }
 API void il2cpp_type_get_name_chunked (const MonoType *t, void (*cb) (void *, void *), void *ud)
 {
-	char *n = mono_type_get_name_full ((MonoType *) t, 0);
+	char *n = forge_type_name_full ((MonoType *) t, 0);
 	if (n) {
 		cb (n, ud);
 		mono_free (n);
