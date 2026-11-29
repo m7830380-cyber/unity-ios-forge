@@ -151,9 +151,10 @@ public static class LauncherBuild
         var proj = new PBXProject();
         proj.ReadFromFile(projPath);
         string app = proj.GetUnityMainTargetGuid(), fw = proj.GetUnityFrameworkTargetGuid();
-        string shimGuid = proj.AddFile("Libraries/ForgeMono/il2cpp_mono.cpp", "Libraries/ForgeMono/il2cpp_mono.cpp", PBXSourceTree.Source);
-        proj.AddFileToBuild(fw, shimGuid);
-        proj.AddBuildProperty(fw, "HEADER_SEARCH_PATHS", "$(SRCROOT)/Libraries/ForgeMono/include");
+        // The shim is compiled outside Xcode (CI step "Shim") into libforgeshim.a: the project's Prefix.pch pulls in
+        // libil2cpp headers whose il2cpp_* declarations clash with the shim's Mono-typed definitions.
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgeshim.a");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmonobdwgc-2.0.a");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-liconv");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lz");

@@ -112,6 +112,15 @@ jobs:
           echo "Classes/Native: $(ls xcode/Classes/Native | wc -l) files; Data: $(ls xcode/Data | tr '\n' ' ')"
           exit $rc
 
+      - name: Shim
+        run: |
+          set -euo pipefail
+          M=xcode/Libraries/ForgeMono
+          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC \
+            -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
+          xcrun -sdk iphoneos libtool -static -o "$M/libforgeshim.a" "$RUNNER_TEMP/il2cpp_mono.o"
+          nm -gU "$M/libforgeshim.a" | grep -c " _il2cpp_" | xargs echo "shim il2cpp exports:"
+
       - name: Return Unity license
         if: always()
         timeout-minutes: 4
