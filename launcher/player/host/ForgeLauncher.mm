@@ -5,6 +5,7 @@
 // didFinishLaunching / didBecomeActive until Play is tapped. UnityDataBundleDir() (patched by LauncherBuild.cs)
 // returns $FORGE_DATA_ROOT, the game folder that contains Data/.
 
+#include <unistd.h>
 #import <UIKit/UIKit.h>
 #import "UnityAppController.h"
 
@@ -405,6 +406,10 @@ progress_cb (const char *msg, float frac)
 		[fm copyItemAtPath: [forge stringByAppendingPathComponent: f] toPath: dst error: nil];
 	}
 	setenv ("FORGE_DATA_ROOT", gameDir.fileSystemRepresentation, 1);
+	// PC games write next to the .exe (config.json, Logs/): relative paths go to the game's save folder
+	NSString *saves = [[Docs () stringByAppendingPathComponent: @"Forge/Saves"] stringByAppendingPathComponent: gameDir.lastPathComponent];
+	[fm createDirectoryAtPath: saves withIntermediateDirectories: YES attributes: nil error: nil];
+	chdir (saves.fileSystemRepresentation);
 	[gameDir writeToFile: [Docs () stringByAppendingPathComponent: @"Forge/last-game.txt"] atomically: YES encoding: NSUTF8StringEncoding error: nil];
 	forge_import_log ("play %s", gameDir.lastPathComponent.UTF8String);
 	_unityStarted = YES;
