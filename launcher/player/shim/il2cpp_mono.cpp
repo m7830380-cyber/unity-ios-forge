@@ -201,7 +201,8 @@ API void il2cpp_set_commandline_arguments (int argc, const char *const argv [], 
 API void il2cpp_set_commandline_arguments_utf16 (int argc, const uint16_t *const argv [], const char *basedir) {}
 API void il2cpp_set_config (const char *executablePath) { flog ("il2cpp_set_config %s", executablePath ? executablePath : "-"); }
 API void il2cpp_set_config_dir (const char *p) { flog ("il2cpp_set_config_dir %s", p ? p : "-"); }
-API void il2cpp_set_data_dir (const char *p) { flog ("il2cpp_set_data_dir %s", p ? p : "-"); }
+static std::string g_data_dir_arg;
+API void il2cpp_set_data_dir (const char *p) { flog ("il2cpp_set_data_dir %s", p ? p : "-"); if (p) g_data_dir_arg = p; }
 API void il2cpp_set_default_thread_affinity (int64_t) {}
 API void il2cpp_debugger_set_agent_options (const char *) {}
 API bool il2cpp_is_debugger_attached () { return false; }
@@ -227,8 +228,15 @@ API int il2cpp_init (const char *domain_name)
 	// launcher-provided runtime: Mono class libraries + iOS UnityEngine modules; game assemblies from the data dir
 	g_runtime_dir = bundle + "/MonoRuntime/Managed";
 	g_etc_dir = bundle + "/MonoRuntime/etc";
-	const char *data = UnityDataBundleDir ();
-	g_game_managed = std::string (data ? data : (bundle + "/Data").c_str ()) + "/Managed";
+	// Unity passes <data>/Managed to il2cpp_set_data_dir; UnityDataBundleDir() is the folder that CONTAINS Data/
+	if (const char *env = getenv ("FORGE_GAME_MANAGED"))
+		g_game_managed = env;
+	else if (!g_data_dir_arg.empty ())
+		g_game_managed = g_data_dir_arg;
+	else {
+		const char *root = UnityDataBundleDir ();
+		g_game_managed = std::string (root ? root : bundle.c_str ()) + "/Data/Managed";
+	}
 	flog ("il2cpp_init(%s) runtime=%s game=%s", domain_name ? domain_name : "-", g_runtime_dir.c_str (), g_game_managed.c_str ());
 
 	mono_trace_set_log_handler (mono_log_cb, NULL);
