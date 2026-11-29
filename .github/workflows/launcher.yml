@@ -214,15 +214,18 @@ jobs:
           # Rosetta runs it) or a plain deploy/: give it a real deploy_arm64 copy (the script copies the tree elsewhere)
           D=Il2CppOutputProject/IL2CPP/build
           echo "il2cpp tools: $(ls "$D" 2>/dev/null | tr '\n' ' ')"
-          if [ -d "$D" ] && [ ! -d "$D/deploy_arm64" ]; then
-            S=$(ls -d "$D"/deploy_x86_64 "$D"/deploy "$D"/deploy_* 2>/dev/null | head -n 1)
-            if [ -n "$S" ]; then
-              cp -R "$S" "$D/deploy_arm64"
-              B="$D/deploy_arm64/bee_backend"
-              [ -d "$B" ] && [ ! -e "$B/mac-arm64" ] && { M=$(ls "$B" | grep -i mac | head -n 1); [ -n "$M" ] && cp -R "$B/$M" "$B/mac-arm64"; }
-              echo "deploy_arm64 <- ${S##*/}"
-              sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          # deploy_arm64 can be missing or incomplete (2023.2 ships only some tools for arm64): fill it from the other deploy dir
+          S=$(ls -d "$D"/deploy_x86_64 "$D"/deploy 2>/dev/null | head -n 1)
+          if [ -n "$S" ] && [ ! -x "$D/deploy_arm64/il2cpp" ]; then
+            mkdir -p "$D/deploy_arm64"
+            cp -Rn "$S/." "$D/deploy_arm64/" 2>/dev/null || true
+            B="$D/deploy_arm64/bee_backend"
+            if [ -d "$B" ] && [ ! -e "$B/mac-arm64/bee_backend" ]; then
+              M=$(ls "$B" | grep -i mac | grep -v arm64 | head -n 1)
+              [ -n "$M" ] && { mkdir -p "$B/mac-arm64"; cp -Rn "$B/$M/." "$B/mac-arm64/"; }
             fi
+            echo "deploy_arm64 filled from ${S##*/}: il2cpp $([ -x "$D/deploy_arm64/il2cpp" ] && echo ok || echo MISSING), bee_backend $([ -e "$B/mac-arm64/bee_backend" ] && echo ok || echo MISSING)"
+            sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
           fi
           set +e
           xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
