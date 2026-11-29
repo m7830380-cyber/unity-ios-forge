@@ -267,6 +267,8 @@ jobs:
           U="$APP/Frameworks/UnityFramework.framework/UnityFramework"
           nm -gU "$U" | grep -c " _il2cpp_" | xargs echo "il2cpp API exports:"
           nm -gU "$U" | grep -q "_mono_forge_wx_fault" && echo "Mono + W^X patch linked"
+          SN=$( { nm -gU "$U" || true; } | grep -c " _SystemNative_" || true); echo "System.Native exports: $SN"
+          [ "${ENGINE_LINE%%.*}" = 2020 ] || [ "$SN" -gt 0 ] || { echo "libmono-native not linked"; exit 1; }
           zip -qry ReForge.tipa Payload
           ls -la ReForge.tipa
           echo "FORGE_APP_DIR=$RUNNER_TEMP/$APP" >> "$GITHUB_ENV"

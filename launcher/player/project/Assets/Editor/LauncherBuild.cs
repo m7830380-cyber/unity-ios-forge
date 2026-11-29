@@ -161,18 +161,15 @@ public static class LauncherBuild
         string app = proj.GetUnityMainTargetGuid(), fw = proj.GetUnityFrameworkTargetGuid();
         // The shim is compiled outside Xcode (CI step "Shim") into libforgeshim.a: the project's Prefix.pch pulls in
         // libil2cpp headers whose il2cpp_* declarations clash with the shim's Mono-typed definitions.
-        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
-        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgeshim.a");
-        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
-        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libforgenative.a");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-Wl,-force_load,$(SRCROOT)/Libraries/ForgeMono/libforgeshim.a");
+        proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-Wl,-force_load,$(SRCROOT)/Libraries/ForgeMono/libforgenative.a");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmonobdwgc-2.0.a");
         if (hasNative)
         {
             // loaded by name (dlsym) only, so nothing references it: force_load keeps every SystemNative_* export
-            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-force_load");
-            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "$(SRCROOT)/Libraries/ForgeMono/libmono-native.a");
-            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-framework");
-            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "GSS");
+            // one token each: AddBuildProperty drops a value that is already present (a second "-force_load")
+            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-Wl,-force_load,$(SRCROOT)/Libraries/ForgeMono/libmono-native.a");
+            proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-Wl,-framework,GSS");
         }
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-liconv");
         proj.AddBuildProperty(fw, "OTHER_LDFLAGS", "-lz");
