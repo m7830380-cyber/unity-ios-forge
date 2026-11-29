@@ -73,7 +73,7 @@ static class Program
         var rp = new ReaderParameters { AssemblyResolver = resolver, ReadingMode = ReadingMode.Immediate, ReadSymbols = false };
         var shim = AssemblyDefinition.ReadAssembly(shimPath, rp);
 
-        var shipped = Directory.GetFiles(inDir, "*.dll").Where(f => !IsEngineOrBcl(f)).OrderBy(f => f).ToList();
+        var shipped = SelectShipped(inDir, rp);
         var totals = new Dictionary<string, int>();
         int failures = 0, unreadable = 0;
         foreach (var path in shipped)
@@ -95,6 +95,47 @@ static class Program
         Console.WriteLine($"{shipped.Count - unreadable} assemblies patched ({unreadable} native skipped): " +
                           string.Join(", ", totals.Select(kv => $"{kv.Key} {kv.Value}")) + $"; {failures} failures");
         return failures == 0 ? 0 : 2;
+    }
+
+    // The game's own assemblies: those ScriptingAssemblies.json marks as user code (type 16), plus every
+    // non-engine, non-BCL assembly in Managed/ they reference (transitively). Mono's extra class library
+    // (System.Windows.Forms, System.Web, Mono.WebBrowser, ...) that many games carry is left out unless used.
+    static List<string> SelectShipped(string inDir, ReaderParameters rp)
+    {
+        var all = Directory.GetFiles(inDir, "*.dll").Where(f => !IsEngineOrBcl(f))
+                           .ToDictionary(f => Path.GetFileNameWithoutExtension(f), f => f, StringComparer.OrdinalIgnoreCase);
+        var roots = new List<string>();
+        string sa = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(inDir)), "ScriptingAssemblies.json");
+        if (File.Exists(sa))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(sa));
+                var names = doc.RootElement.GetProperty("names").EnumerateArray().Select(e => e.GetString()).ToList();
+                var types = doc.RootElement.GetProperty("types").EnumerateArray().Select(e => e.GetInt32()).ToList();
+                for (int i = 0; i < names.Count && i < types.Count; i++)
+                    if ((types[i] & 16) != 0) roots.Add(Path.GetFileNameWithoutExtension(names[i]));
+            }
+            catch (Exception e) { Console.WriteLine("ScriptingAssemblies.json unreadable (" + e.GetType().Name + "), shipping all"); roots.Clear(); }
+        }
+        if (roots.Count == 0) return all.Values.OrderBy(f => f).ToList();
+
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>(roots.Where(all.ContainsKey));
+        while (queue.Count > 0)
+        {
+            var n = queue.Dequeue();
+            if (!keep.Add(n)) continue;
+            try
+            {
+                using var a = AssemblyDefinition.ReadAssembly(all[n], new ReaderParameters { ReadSymbols = false });
+                foreach (var r in a.MainModule.AssemblyReferences)
+                    if (all.ContainsKey(r.Name) && !keep.Contains(r.Name)) queue.Enqueue(r.Name);
+            }
+            catch (BadImageFormatException) { }
+        }
+        Console.WriteLine($"shipping {keep.Count} of {all.Count} candidate assemblies ({roots.Count} listed as game code)");
+        return keep.Select(n => all[n]).OrderBy(f => f).ToList();
     }
 
     static void Add(Dictionary<string, int> d, string k, int v) { d.TryGetValue(k, out int o); d[k] = o + v; }
