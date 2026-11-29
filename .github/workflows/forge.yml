@@ -33,7 +33,7 @@ env:
 
 jobs:
   forge:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,9 @@ jobs:
           set +e
           df -h / | tail -1
           # other Xcode versions, simulator runtimes and SDKs this job never uses
-          KEEP="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1) /Applications/Xcode_15.4.app"
+          KEEP="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1)"
+          [ -n "$KEEP" ] || KEEP="$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)"
+          echo "keeping $(basename "$KEEP")"
           for x in /Applications/Xcode_*.app; do case " $KEEP " in *" $x "*) ;; *) sudo rm -rf "$x" & ;; esac; done
           sudo rm -rf ~/Library/Developer/CoreSimulator/Caches ~/Library/Android /usr/local/share/dotnet/sdk/6* \
                       /Users/runner/hostedtoolcache/CodeQL /Users/runner/hostedtoolcache/PyPy /usr/local/lib/node_modules &
@@ -224,9 +226,9 @@ jobs:
       - name: Select Xcode
         run: |
           set -euo pipefail
-          V="${{ steps.unity.outputs.unity_version }}"
-          if [ "${V%%.*}" -ge 6000 ] || [[ "$V" == 2022.3.* ]]; then XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1); fi
-          XC=${XC:-/Applications/Xcode_15.4.app}
+          # newest Xcode 16 (Unity 2019.4 - 6000.x projects build with it); otherwise whatever the image has
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1)
+          XC=${XC:-$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)}
           sudo xcode-select -s "$XC"
           xcodebuild -version | head -1
 
