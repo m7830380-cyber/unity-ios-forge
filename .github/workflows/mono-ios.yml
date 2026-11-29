@@ -37,7 +37,7 @@ jobs:
           git -c url.https://.insteadof=git:// submodule update -q --init --depth 1 --recursive external/bdwgc
           printf '#!/bin/sh\n' > scripts/update_submodules.sh
           python3 "$GITHUB_WORKSPACE/launcher/mono/patch_wx.py" .
-          python3 "$GITHUB_WORKSPACE/launcher/mono/fix_build.py" .
+          MONO_LINE="${{ matrix.line }}" python3 "$GITHUB_WORKSPACE/launcher/mono/fix_build.py" .
       - name: Configure
         working-directory: umono
         run: |

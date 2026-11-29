@@ -18,3 +18,13 @@ if 'super.super_class' not in (root / 'mono/utils/mono-threads-mach-helper.c').r
 sub('mono/mini/mini-arm64.c',
     '#if defined(__APPLE__)\n__thread jit_protect_mode',
     '#if defined(TARGET_OSX) /* forge */\n__thread jit_protect_mode')
+
+# 2021+ branches: configure adds -Werror (and -Werror=...) flags; current SDKs deprecate APIs these branches use
+# (asl_log, ...). Keep warnings as warnings: -Wno-error last on the command line wins.
+import os
+if os.environ.get('MONO_LINE', '2020.3') != '2020.3':
+    p = root / 'configure.ac'; s = p.read_text()
+    if 'forge: no -Werror' not in s:
+        i = s.rindex('\nAC_OUTPUT')
+        s = s[:i] + '\n# forge: no -Werror\nCFLAGS="$CFLAGS -Wno-error"\nCXXFLAGS="$CXXFLAGS -Wno-error"\n' + s[i:]
+        p.write_text(s); print("fixed configure.ac (-Wno-error)")
