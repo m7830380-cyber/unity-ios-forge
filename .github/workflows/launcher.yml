@@ -90,8 +90,10 @@ jobs:
           UM=$(find /Applications/Unity -type d -path "*iOSSupport/Variations/il2cpp/Releasearm64_managed" | head -n 1)
           [ -n "$UM" ] || { echo "iOS managed UnityEngine dir not found"; exit 1; }
           OUT="$RUNNER_TEMP/forge-managed"; mkdir -p "$OUT"
-          dotnet build shim/ForgeShim.csproj -c Release -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
-          dotnet build mod/ForgeTouch.csproj -c Release -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          # Unity 2022+ engine modules are built against netstandard 2.1
+          case "$ENGINE_LINE" in 2020.*|2021.*) TF=netstandard2.0;; *) TF=netstandard2.1;; esac
+          dotnet build shim/ForgeShim.csproj -c Release -p:TargetFramework=$TF -p:ManagedDir="$UM" -o "$RUNNER_TEMP/b/shim" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+          dotnet build mod/ForgeTouch.csproj -c Release -p:TargetFramework=$TF -p:ManagedDir="$UM" -p:ShimDll="$RUNNER_TEMP/b/shim/ForgeShim.dll" -o "$RUNNER_TEMP/b/mod" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           dotnet build launcher/convert/ForgeConvert.csproj -c Release -o "$RUNNER_TEMP/b/convert" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
           cp "$RUNNER_TEMP/b/shim/ForgeShim.dll" "$RUNNER_TEMP/b/mod/ForgeTouch.dll" "$OUT/"
           cp "$RUNNER_TEMP"/b/convert/ForgeConvert.dll "$RUNNER_TEMP"/b/convert/Mono.Cecil.dll "$RUNNER_TEMP"/b/convert/AssetsTools.NET.dll "$OUT/"
