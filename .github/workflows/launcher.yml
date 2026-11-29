@@ -5,7 +5,7 @@ name: Launcher player
 on:
   workflow_dispatch:
   push:
-    paths: [launcher/player/**, launcher/convert/**, launcher/native/**, shim/**, mod/**, .github/workflows/launcher.yml]
+    paths: [launcher/player/**, launcher/convert/**, launcher/native/**, shim/**, mod/**, ci/full_icalls.sh, .github/workflows/launcher.yml]
 permissions:
   contents: read
 concurrency:
