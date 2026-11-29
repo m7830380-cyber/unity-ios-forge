@@ -227,12 +227,19 @@ jobs:
             echo "deploy_arm64 filled from ${S##*/}: il2cpp $([ -x "$D/deploy_arm64/il2cpp" ] && echo ok || echo MISSING), bee_backend $([ -e "$B/mac-arm64/bee_backend" ] && echo ok || echo MISSING)"
             sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
           fi
+          # the GameAssembly script copies Il2CppOutputProject elsewhere: symlinked tools (2023.2) would dangle there
+          for T in "$D"/deploy*; do
+            [ -d "$T" ] && [ -n "$(find "$T" -type l | head -n 1)" ] || continue
+            echo "dereferencing links in ${T##*/}: $(find "$T" -type l | head -n 3 | xargs -n1 readlink | tr '\n' ' ')"
+            cp -RL "$T" "$T.real" && rm -rf "$T" && mv "$T.real" "$T"
+          done
           set +e
           xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
             -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/dd" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
             ENABLE_BITCODE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
           rc=$?
+          [ $rc = 0 ] || for f in $(grep -l "il2cpp" "$RUNNER_TEMP"/dd/Build/Intermediates.noindex/Unity-iPhone.build/*/GameAssembly.build/Script-*.sh 2>/dev/null); do echo "---- ${f##*/}"; sed -n 1,40p "$f" | cut -c1-200 >> "$RUNNER_TEMP/xcodebuild.log"; done
           grep -E "error:|Undefined symbol|duplicate symbol|\*\* BUILD" "$RUNNER_TEMP/xcodebuild.log" | sort -u | cut -c1-240 | head -n 80
           grep -q "Undefined symbols" "$RUNNER_TEMP/xcodebuild.log" && { echo "---- undefined:"; grep -E '^  "_' "$RUNNER_TEMP/xcodebuild.log" | cut -d'"' -f2 | sort -u | head -300 | tr '\n' ' '; echo; }
           exit $rc
