@@ -254,6 +254,8 @@ namespace Forge.Convert
             string outData = Path.Combine(gameDir, "Data");
             if (Directory.Exists(Path.Combine(outData, "Managed"))) Directory.Delete(Path.Combine(outData, "Managed"), true);
             var report = new List<string>();
+            try { DataConvert.RepairPlayerSettings(L.Tpk, Path.Combine(outData, "globalgamemanagers"), Path.Combine(L.Data, "globalgamemanagers")); }
+            catch (Exception e) { Native.Log("PlayerSettings check failed: " + e.Message); }
             int warnings = PatchAssemblies(L, g, outData, report, 0.05f, 0.85f);
             InstallPlayerFiles(L, outData);
             WriteRuntimeConfig(L, g, orig, outData);

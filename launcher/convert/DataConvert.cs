@@ -129,16 +129,53 @@ namespace Forge.Convert
                 }
 
                 // ---- PlayerSettings: the launcher app is landscape-only; desktop settings may allow portrait autorotation
+                // The class database can be a few bytes short of the player's real layout (Unity 6.2's PlayerSettings ends
+                // in a field it doesn't know): the bytes past what it covers are kept, or the player rejects the file
+                // ("globalgamemanagers is corrupted! Position out of bounds"). Anything else that doesn't round-trip, or no
+                // change needed: left exactly as shipped.
                 foreach (var info in file.GetAssetsOfType(AssetClassID.PlayerSettings))
                 {
+                    var raw = ReadRaw(file, info);
                     var bf = am.GetBaseField(inst, info);
-                    At.TrySet(bf, "defaultScreenOrientation", 4);          // auto rotation (within the allowed ones)
-                    At.TrySet(bf, "allowedAutorotateToPortrait", 0);
-                    At.TrySet(bf, "allowedAutorotateToPortraitUpsideDown", 0);
-                    At.TrySet(bf, "allowedAutorotateToLandscapeRight", 1);
-                    At.TrySet(bf, "allowedAutorotateToLandscapeLeft", 1);
-                    At.TrySet(bf, "useOSAutorotation", 1);
-                    Commit(info, bf);
+                    if (mig.Differs(info.TypeId))
+                    {
+                        // another Unity version's layout: migrated field by field (the player's layout comes from the database)
+                        At.TrySet(bf, "defaultScreenOrientation", 4);
+                        At.TrySet(bf, "allowedAutorotateToPortrait", 0);
+                        At.TrySet(bf, "allowedAutorotateToPortraitUpsideDown", 0);
+                        At.TrySet(bf, "allowedAutorotateToLandscapeRight", 1);
+                        At.TrySet(bf, "allowedAutorotateToLandscapeLeft", 1);
+                        At.TrySet(bf, "useOSAutorotation", 1);
+                        Commit(info, bf);
+                        continue;
+                    }
+                    committed.Add(info.PathId);
+                    if (LayoutTail(bf, raw) < 0)
+                    {
+                        Native.Log($"{name}: PlayerSettings kept as shipped (class layout doesn't match it)");
+                        continue;
+                    }
+                    bool changed = false;
+                    void Set(string f, int v)
+                    {
+                        if (!At.Has(bf, f)) return;
+                        var c = bf[f];
+                        long cur = c.TemplateField.ValueType == AssetValueType.Bool ? (c.AsBool ? 1 : 0) : c.AsLong;
+                        if (cur != v) { At.SetNum(c, v); changed = true; }
+                    }
+                    Set("defaultScreenOrientation", 4);          // auto rotation (within the allowed ones)
+                    Set("allowedAutorotateToPortrait", 0);
+                    Set("allowedAutorotateToPortraitUpsideDown", 0);
+                    Set("allowedAutorotateToLandscapeRight", 1);
+                    Set("allowedAutorotateToLandscapeLeft", 1);
+                    Set("useOSAutorotation", 1);
+                    if (!changed) continue;
+                    var body = bf.WriteToByteArray();
+                    if (body.Length > raw.Length) { Native.Log($"{name}: PlayerSettings kept as shipped (rewrite grew)"); continue; }
+                    var outb = new byte[raw.Length];
+                    Buffer.BlockCopy(body, 0, outb, 0, body.Length);
+                    Buffer.BlockCopy(raw, body.Length, outb, body.Length, raw.Length - body.Length);   // the unknown tail
+                    CommitRaw(info, outb);
                 }
 
                 // ---- textures + streamed data
@@ -363,6 +400,66 @@ namespace Forge.Convert
                 int n = s.Read(buf, got, buf.Length - got);
                 if (n <= 0) throw new EndOfStreamException();
                 got += n;
+            }
+        }
+
+        /// Bytes of raw past what the class database's layout covers (0: exact), or -1 when the layout doesn't
+        /// reproduce the object's start byte for byte.
+        static int LayoutTail(AssetTypeValueField bf, byte[] raw)
+        {
+            byte[] again;
+            try { again = bf.WriteToByteArray(); } catch { return -1; }
+            if (again.Length > raw.Length || !raw.AsSpan(0, again.Length).SequenceEqual(again)) return -1;
+            return raw.Length - again.Length;
+        }
+
+        /// Earlier converters wrote PlayerSettings with the class database's layout only, dropping the field(s) it
+        /// doesn't know (4 bytes on Unity 6.2): the player then rejects globalgamemanagers. When the game's object ends
+        /// exactly where the layout does but the engine's own PlayerSettings has bytes past it, the engine's tail (its
+        /// defaults) is appended. Returns true when the file was changed.
+        public static bool RepairPlayerSettings(string tpk, string gameGgm, string engineGgm)
+        {
+            if (!File.Exists(gameGgm) || !File.Exists(engineGgm)) return false;
+            byte[] tail = null;
+            var am = new AssetsManager();
+            am.LoadClassPackage(tpk);
+            string tmp = gameGgm + ".tmp";
+            try
+            {
+                var eng = am.LoadAssetsFile(engineGgm, false);
+                am.LoadClassDatabaseFromPackage(eng.file.Metadata.UnityVersion);
+                foreach (var info in eng.file.GetAssetsOfType(AssetClassID.PlayerSettings))
+                {
+                    var raw = ReadRaw(eng.file, info);
+                    int t = LayoutTail(am.GetBaseField(eng, info), raw);
+                    if (t > 0) tail = raw.AsSpan(raw.Length - t).ToArray();
+                }
+                if (tail == null) return false;
+                var game = am.LoadAssetsFile(gameGgm, false);
+                if (game.file.Metadata.UnityVersion != eng.file.Metadata.UnityVersion) return false;
+                bool fixedIt = false;
+                foreach (var info in game.file.GetAssetsOfType(AssetClassID.PlayerSettings))
+                {
+                    var raw = ReadRaw(game.file, info);
+                    if (LayoutTail(am.GetBaseField(game, info), raw) != 0) continue;   // complete already (or unknown)
+                    var nb = new byte[raw.Length + tail.Length];
+                    Buffer.BlockCopy(raw, 0, nb, 0, raw.Length);
+                    Buffer.BlockCopy(tail, 0, nb, raw.Length, tail.Length);
+                    info.SetNewData(nb);
+                    fixedIt = true;
+                }
+                if (!fixedIt) return false;
+                using (var w = new AssetsFileWriter(tmp)) game.file.Write(w, 0);
+                am.UnloadAll(true);
+                File.Delete(gameGgm);
+                File.Move(tmp, gameGgm);
+                Native.Log($"globalgamemanagers: PlayerSettings repaired (+{tail.Length} bytes the class database doesn't know)");
+                return true;
+            }
+            finally
+            {
+                am.UnloadAll(true);
+                if (File.Exists(tmp)) File.Delete(tmp);
             }
         }
 
