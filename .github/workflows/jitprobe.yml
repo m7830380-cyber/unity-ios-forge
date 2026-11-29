@@ -1,0 +1,24 @@
+name: JIT probe
+on:
+  workflow_dispatch:
+  push:
+    paths: [launcher/jitprobe/**, .github/workflows/jitprobe.yml]
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          brew install ldid >/dev/null 2>&1
+          launcher/jitprobe/build.sh "$RUNNER_TEMP/out"
+      - name: Publish release jitprobe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete jitprobe -y --cleanup-tag 2>/dev/null || true
+          gh release create jitprobe "$RUNNER_TEMP"/out/*.tipa -t "JIT probe" \
+            -n "Tests which executable-memory method works under TrollStore. Install both, open each once normally and once with TrollStore's Open with JIT, copy the results."
