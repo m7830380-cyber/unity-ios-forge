@@ -9,7 +9,7 @@ L="$X/Libraries/libiPhone-lib.a"
 [ -f "$F" ] || { echo "no $F"; exit 1; }
 fn=$(perl -ne 'if (/^\s*void\s+(\w+)\s*\(\s*\)\s*$/ || /^\s*void\s+(\w+)\s*\(\s*\)\s*\{/) { if ($1 !~ /^Register_/) { print $1; exit } }' "$F")
 [ -n "$fn" ] || fn=RegisterAllStrippedInternalCalls
-grep -v "^\s*$" "$F" | head -4 | cut -c1-120
+{ grep -v "^\s*$" "$F" | head -4 | cut -c1-120; } || true
 before=$(grep -c "^[[:space:]]*Register_[A-Za-z0-9_]*();" "$F" || true)
 nm -gU "$L" 2>/dev/null | perl -ne 'if (/ T __Z(\d+)(Register_\w+)v$/ && length($2) == $1) { print "$2\n" }' | sort -u > "$X/.icalls"
 n=$(wc -l < "$X/.icalls" | tr -d ' ')
