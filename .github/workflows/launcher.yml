@@ -194,6 +194,13 @@ jobs:
       - name: Xcode build
         run: |
           cd xcode
+          # Intel-only editors export x86_64 il2cpp tools; the build script picks deploy_<host arch> (Rosetta runs them)
+          D=Il2CppOutputProject/IL2CPP/build
+          if [ -d "$D/deploy_x86_64" ] && [ ! -e "$D/deploy_arm64" ]; then
+            ln -s deploy_x86_64 "$D/deploy_arm64"
+            B="$D/deploy_x86_64/bee_backend"; [ -d "$B" ] && [ ! -e "$B/mac-arm64" ] && ln -s "$(ls "$B" | grep -i mac | head -n 1)" "$B/mac-arm64"
+            sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          fi
           set +e
           xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
             -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/dd" \

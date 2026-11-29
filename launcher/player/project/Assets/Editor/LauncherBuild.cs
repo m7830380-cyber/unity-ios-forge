@@ -184,7 +184,14 @@ public static class LauncherBuild
         string mbe = Path.Combine(EditorApplication.applicationContentsPath, "MonoBleedingEdge");
         string bcl = new[] { "unityjit-macos", "unityjit", "4.5" }.Select(p => Path.Combine(mbe, "lib", "mono", p))
             .FirstOrDefault(p => File.Exists(Path.Combine(p, "mscorlib.dll")));
+        // newer editors moved the profile: search the whole editor for a full (non-facade, non-api) mscorlib
+        if (bcl == null)
+            bcl = Directory.GetFiles(EditorApplication.applicationContentsPath, "mscorlib.dll", SearchOption.AllDirectories)
+                .Select(Path.GetDirectoryName)
+                .Where(d => !d.Contains("-api") && !d.Contains("Facades") && !d.Contains("/ref") && File.Exists(Path.Combine(d, "System.dll")))
+                .OrderBy(d => d.Contains("unityjit") ? 0 : d.Contains("4.5") ? 1 : 2).FirstOrDefault();
         if (bcl == null) throw new Exception("no Mono class library profile in " + mbe);
+        Debug.Log("[LauncherBuild] class libraries: " + bcl);
         int nb = 0;
         foreach (var f in Directory.GetFiles(bcl, "*.dll")) { File.Copy(f, Path.Combine(managed, Path.GetFileName(f)), true); nb++; }
         string facades = Path.Combine(bcl, "Facades");

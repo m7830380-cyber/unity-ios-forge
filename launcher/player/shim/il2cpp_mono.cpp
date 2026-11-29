@@ -770,6 +770,34 @@ API void il2cpp_unity_liveness_free_struct (void *s) { mono_unity_liveness_free_
 static void forge_no_codegen () {}
 extern "C" void (*g_CodegenRegistration) () = forge_no_codegen;
 #endif
+#if FORGE_MONO_NEW
+// Unity 6 player API additions
+extern "C" void GC_disable (void);
+extern "C" void GC_enable (void);
+API void il2cpp_gc_disable () { GC_disable (); }
+API void il2cpp_gc_enable () { GC_enable (); }
+API size_t il2cpp_memory_pool_get_region_size () { return 0; }
+API void il2cpp_memory_pool_set_region_size (size_t) {}
+API void il2cpp_set_memory_callbacks (void *) {}
+API void il2cpp_native_stack_trace (const MonoObject *, uintptr_t **addrs, int *n, char **uuid, char **name)
+{
+	if (addrs) *addrs = NULL;
+	if (n) *n = 0;
+	if (uuid) *uuid = NULL;
+	if (name) *name = NULL;
+}
+API char *il2cpp_type_get_reflection_name (const MonoType *t) { return forge_type_name_full ((MonoType *) t, 1 /* reflection */); }
+API void il2cpp_field_get_value (MonoObject *obj, MonoClassField *f, void *value) { mono_field_get_value (obj, f, value); }
+API MonoClassField *il2cpp_field_get_from_reflection (const MonoObject *rf)
+{
+	// MonoReflectionField = { MonoObject object; MonoClass *klass; MonoClassField *field; ... }
+	return rf ? *(MonoClassField * const *) ((const char *) rf + sizeof (MonoObject) + sizeof (void *)) : NULL;
+}
+API MonoObject *il2cpp_field_get_object (MonoClassField *f, MonoClass *refclass)
+{
+	return (MonoObject *) mono_field_get_object (D (), refclass ? refclass : mono_field_get_parent (f), f);
+}
+#endif
 API void il2cpp_unity_liveness_calculation_from_root (MonoObject *root, void *s) { mono_unity_liveness_calculation_from_root (root, s); }
 API void il2cpp_unity_liveness_calculation_from_statics (void *s) { mono_unity_liveness_calculation_from_statics (s); }
 
