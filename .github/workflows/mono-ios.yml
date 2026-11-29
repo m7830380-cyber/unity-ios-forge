@@ -52,10 +52,19 @@ jobs:
       - name: Build
         working-directory: umono
         run: |
-          make -j8 -C mono > make.log 2>&1 || { grep -n "error:" make.log | head -40; tail -40 make.log; exit 1; }
+          make -j8 -C mono > make.log 2>&1 || { make -C mono > make2.log 2>&1; grep -n -i "error\|undefined\|ld:\|No rule\|No such" make2.log | grep -v warning | head -40; exit 1; }
           make -j8 -C support > make-support.log 2>&1 || { grep -n "error:" make-support.log | head -20; echo "support build failed (non-fatal)"; }
           make -C mono install > /dev/null 2>&1 || true
           ls -la mono/mini/.libs/*.a support/.libs/*.a 2>/dev/null
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mono-logs
+          path: |
+            umono/*.log
+            umono/config.log
+          if-no-files-found: ignore
       - name: Package
         run: |
           D="$RUNNER_TEMP/mono-ios"; mkdir -p "$D/lib" "$D/include"
