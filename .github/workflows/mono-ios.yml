@@ -52,6 +52,7 @@ jobs:
       - name: Build
         working-directory: umono
         run: |
+          make -j8 -C external/bdwgc > make-gc.log 2>&1 || { grep -n -i "error" make-gc.log | head -30; exit 1; }
           make -j8 -C mono > make.log 2>&1 || { make -C mono > make2.log 2>&1; grep -n -i "error\|undefined\|ld:\|No rule\|No such" make2.log | grep -v warning | head -40; exit 1; }
           make -j8 -C support > make-support.log 2>&1 || { grep -n "error:" make-support.log | head -20; echo "support build failed (non-fatal)"; }
           make -C mono install > /dev/null 2>&1 || true
