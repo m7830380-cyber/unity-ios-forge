@@ -37,7 +37,7 @@ jobs:
                  LDFLAGS="-arch arm64 -isysroot $SDK -framework CoreFoundation -lobjc -lc++"
           NOCONFIGURE=1 ./autogen.sh >/dev/null
           ./configure --host=aarch64-apple-darwin10 --prefix="$PWD/../out" \
-            --disable-mcs-build --with-mcs-docs=no --with-glib=embedded --disable-nls --disable-btls \
+            --disable-mcs-build --with-mcs-docs=no --with-glib=embedded --disable-nls --disable-btls --disable-boehm \
             --with-monotouch=no --with-sigaltstack=no --disable-shared-handles --with-tls=pthread --without-ikvm-native \
             --disable-executables --disable-visibility-hidden --with-lazy-gc-thread-creation=yes --enable-dtrace=no \
             --enable-minimal=com,remoting,shared_perfcounters,attach,verifier,portability \
