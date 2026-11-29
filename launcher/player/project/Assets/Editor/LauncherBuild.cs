@@ -240,6 +240,11 @@ public static class LauncherBuild
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lz");
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lc++");
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-Wl,-dead_strip_dylibs");
+        foreach (var f in new[] { "UIKit", "Foundation", "CoreGraphics" })
+        {
+            proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-framework");
+            proj.AddBuildProperty(app, "OTHER_LDFLAGS", f);
+        }
         Log("launcher app: " + mainRel + " <- " + Path.GetFileName(appSrc));
 
         proj.WriteToFile(projPath);
