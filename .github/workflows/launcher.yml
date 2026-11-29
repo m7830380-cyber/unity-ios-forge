@@ -159,7 +159,7 @@ jobs:
           grep -n "\[LauncherBuild\]" "$RUNNER_TEMP/unity.log" | cut -c1-240
           echo "---- errors"; grep -n -i -E "error CS|BuildFailedException|Exception:|il2cpp.*error" "$RUNNER_TEMP/unity.log" | grep -v -i warning | cut -c1-240 | head -40
           [ -f xcode/Unity-iPhone.xcodeproj/project.pbxproj ] || { echo "no Xcode project"; tail -n 60 "$RUNNER_TEMP/unity.log" | cut -c1-240; exit 1; }
-          echo "Classes/Native: $(ls xcode/Classes/Native | wc -l) files; Data: $(ls xcode/Data | tr '\n' ' ')"
+          echo "Classes/Native: $(ls xcode/Classes/Native 2>/dev/null | wc -l) files; Data: $(ls xcode/Data | tr '\n' ' ')"
           exit $rc
 
       - name: Shim

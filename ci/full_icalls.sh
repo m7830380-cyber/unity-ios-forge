@@ -6,7 +6,10 @@ set -euo pipefail
 X="$1"                                   # Xcode project dir
 F="$X/Classes/Native/UnityICallRegistration.cpp"
 L="$X/Libraries/libiPhone-lib.a"
-[ -f "$F" ] || { echo "no $F"; exit 1; }
+# Unity 2022+: under Il2CppOutputProject/Source/il2cppOutput
+[ -f "$F" ] || F=$(find "$X" -name UnityICallRegistration.cpp -not -path "*/DerivedData/*" | head -n 1)
+[ -n "$F" ] && [ -f "$F" ] || { echo "no UnityICallRegistration.cpp; candidates:"; find "$X" -maxdepth 4 -iname "*Registration*" | sed "s#^$X/##" | head; exit 1; }
+echo "icalls file: ${F#$X/}"
 fn=$(perl -ne 'if (/^\s*void\s+(\w+)\s*\(\s*\)\s*$/ || /^\s*void\s+(\w+)\s*\(\s*\)\s*\{/) { if ($1 !~ /^Register_/) { print $1; exit } }' "$F")
 [ -n "$fn" ] || fn=RegisterAllStrippedInternalCalls
 { grep -v "^\s*$" "$F" | head -4 | cut -c1-120; } || true
