@@ -29,3 +29,5 @@ if os.environ.get('MONO_LINE', '2020.3') != '2020.3':
         p.write_text(s); print("fixed configure.ac (-Wno-error)")
     # asl(3) is deprecated on iOS (an error with these branches' flags): use the os_log path watchOS uses
     sub('mono/utils/mono-log-darwin.c', '|| defined(HOST_MACCAT)\n', '|| defined(HOST_MACCAT) || defined(HOST_IOS) /* forge */\n')
+    # stdbool turns 'bool' into '_Bool' before the token paste in ICALL_SIG_TYPE_ ## t
+    sub('mono/metadata/icall.c', '\tICALL_SIG_TYPE_boolean  = ICALL_SIG_TYPE_bool,\n', '\tICALL_SIG_TYPE_boolean  = ICALL_SIG_TYPE_bool,\n\tICALL_SIG_TYPE__Bool    = ICALL_SIG_TYPE_bool, /* forge */\n')
