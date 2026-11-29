@@ -189,8 +189,11 @@ public static class LauncherBuild
             bcl = Directory.GetFiles(EditorApplication.applicationContentsPath, "mscorlib.dll", SearchOption.AllDirectories)
                 .Select(Path.GetDirectoryName)
                 .Where(d => !d.Contains("-api") && !d.Contains("Facades") && !d.Contains("/ref") && File.Exists(Path.Combine(d, "System.dll")))
-                .OrderBy(d => d.Contains("unityjit") ? 0 : d.Contains("4.5") ? 1 : 2).FirstOrDefault();
+                .OrderBy(d => d.Contains("unityjit-macos") ? 0 : d.Contains("unityjit") ? 1 : d.Contains("4.5") ? 2 : 3).FirstOrDefault();
         if (bcl == null) throw new Exception("no Mono class library profile in " + mbe);
+        // Unity 6000.3+: MonoBleedingEdge moved under Resources/Scripting; it is the dir above lib/mono/<profile>
+        if (!Directory.Exists(Path.Combine(mbe, "etc")))
+            mbe = Path.GetFullPath(Path.Combine(bcl, "..", "..", ".."));
         Debug.Log("[LauncherBuild] class libraries: " + bcl);
         int nb = 0;
         foreach (var f in Directory.GetFiles(bcl, "*.dll")) { File.Copy(f, Path.Combine(managed, Path.GetFileName(f)), true); nb++; }
@@ -198,7 +201,10 @@ public static class LauncherBuild
         if (Directory.Exists(facades))
             foreach (var f in Directory.GetFiles(facades, "*.dll"))
                 if (!File.Exists(Path.Combine(managed, Path.GetFileName(f)))) { File.Copy(f, Path.Combine(managed, Path.GetFileName(f))); nb++; }
-        CopyDir(Path.Combine(mbe, "etc"), Path.Combine(rt, "etc"));
+        if (Directory.Exists(Path.Combine(mbe, "etc")))
+            CopyDir(Path.Combine(mbe, "etc"), Path.Combine(rt, "etc"));
+        else
+            Log("no MonoBleedingEdge/etc in " + mbe + ": Mono config skipped");
         string engine = Path.Combine(BuildPipeline.GetPlaybackEngineDirectory(BuildTarget.iOS, BuildOptions.None),
             "Variations", "il2cpp", "Releasearm64_managed");
         int ne = 0;
