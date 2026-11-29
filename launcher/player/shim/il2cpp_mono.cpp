@@ -768,10 +768,23 @@ API void il2cpp_gc_wbarrier_set_field (MonoObject *obj, void **target, void *val
 API void il2cpp_stop_gc_world () { GC_stop_world_external (); }
 API void il2cpp_start_gc_world () { GC_start_world_external (); }
 
+#if FORGE_MONO_NEW
+// 2021.2+ engines: Il2CppGCHandle is a pointer (bit 0 tags weak handles) and the newer Mono's handles are pointers
+// too. The legacy uint32 mono_gchandle_* calls truncate them, and Unity's first gchandle_free then crashes.
+extern "C" void *forge_gch_new (MonoObject *, mono_bool) __asm__ ("_mono_gchandle_new_v2");
+extern "C" void *forge_gch_new_weak (MonoObject *, mono_bool) __asm__ ("_mono_gchandle_new_weakref_v2");
+extern "C" MonoObject *forge_gch_target (void *) __asm__ ("_mono_gchandle_get_target_v2");
+extern "C" void forge_gch_free (void *) __asm__ ("_mono_gchandle_free_v2");
+API void *il2cpp_gchandle_new (MonoObject *o, bool pinned) { return forge_gch_new (o, pinned); }
+API void *il2cpp_gchandle_new_weakref (MonoObject *o, bool track) { return forge_gch_new_weak (o, track); }
+API MonoObject *il2cpp_gchandle_get_target (void *h) { return h ? forge_gch_target (h) : nullptr; }
+API void il2cpp_gchandle_free (void *h) { if (h) forge_gch_free (h); }
+#else
 API uint32_t il2cpp_gchandle_new (MonoObject *o, bool pinned) { return mono_gchandle_new (o, pinned); }
 API uint32_t il2cpp_gchandle_new_weakref (MonoObject *o, bool track) { return mono_gchandle_new_weakref (o, track); }
 API MonoObject *il2cpp_gchandle_get_target (uint32_t h) { return mono_gchandle_get_target (h); }
 API void il2cpp_gchandle_free (uint32_t h) { mono_gchandle_free (h); }
+#endif
 API void il2cpp_gchandle_foreach_get_target (void (*cb) (void *, void *), void *ud) { mono_unity_gc_handles_foreach_get_target (cb, ud); }
 
 #if !FORGE_MONO_NEW
