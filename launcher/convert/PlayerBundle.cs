@@ -61,6 +61,9 @@ namespace Forge.Convert
 
                 long unpacked = 0;
                 foreach (var u in bu) unpacked += u;
+                long free = FreeBytes(outDir);
+                if (free >= 0 && free < unpacked + (200L << 20))
+                    throw new InvalidDataException($"Not enough free storage: unpacking data.unity3d needs {unpacked / (1 << 20) + 200} MB, the phone has {free / (1 << 20)} MB free. Free up space (and delete the game zip from Files once it's imported) and try again.");
                 f.Position = dataStart;
                 long pos = 0;
                 try
@@ -77,16 +80,17 @@ namespace Forge.Convert
                             {
                                 string p = System.IO.Path.Combine(outDir, n.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
                                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(p));
-                                n.Out = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
+                                n.Out = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None, 1);
                             }
-                            n.Out.Write(blk, (int)(s - pos), (int)(e - s));
-                            if (e == n.Offset + n.Size) { n.Out.Dispose(); n.Out = null; }
+                            try { n.Out.Write(blk, (int)(s - pos), (int)(e - s)); if (e == n.Offset + n.Size) { n.Out.Dispose(); n.Out = null; } }
+                            catch (Exception x) when (x is IOException || x is ArgumentException)
+                            { throw new InvalidDataException($"Writing {n.Path} failed ({x.Message}). Most likely the phone ran out of storage ({FreeBytes(outDir) / (1 << 20)} MB free)."); }
                         }
                         pos = end;
                         if ((b & 15) == 0) progress?.Invoke("Unpacking data.unity3d", (float)pos / Math.Max(1, unpacked));
                     }
                 }
-                finally { foreach (var n in nodes) n.Out?.Dispose(); }
+                finally { foreach (var n in nodes) try { n.Out?.Dispose(); } catch { } }
                 // zero-size entries never overlap a block: create them too
                 foreach (var n in nodes)
                     if (n.Size == 0)
@@ -109,6 +113,21 @@ namespace Forge.Convert
                 case 1: throw new InvalidDataException($"data.unity3d: {what} is LZMA-compressed; rebuild the game with LZ4 or no compression");
                 default: throw new InvalidDataException($"data.unity3d: {what} uses unknown compression {kind}");
             }
+        }
+
+        [System.Runtime.InteropServices.DllImport("__Internal", EntryPoint = "statfs")] static extern unsafe int statfs(string path, byte* buf);
+
+        /// Free bytes on the volume holding dir (Darwin statfs: f_bsize u32 @0, f_bavail u64 @24); -1 when unknown.
+        static unsafe long FreeBytes(string dir)
+        {
+            if (!File.Exists("/System/Library/CoreServices/SystemVersion.plist")) return -1;
+            try
+            {
+                byte* b = stackalloc byte[4096];
+                if (statfs(dir, b) != 0) return -1;
+                return (long)(*(uint*)b) * (long)(*(ulong*)(b + 24));
+            }
+            catch { return -1; }
         }
 
         static void Align(Stream s, int a) { long p = s.Position; s.Position = (p + a - 1) / a * a; }

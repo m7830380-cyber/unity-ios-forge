@@ -38,6 +38,7 @@ namespace Forge.Convert
             this.targetUnity = targetUnity;
             this.shaders = shaders;
             threads = Math.Max(1, Math.Min(6, Native.CpuCount()));
+            Trace.Open();
         }
 
         public static List<string> PlayerFiles(string dataDir)
@@ -100,6 +101,7 @@ namespace Forge.Convert
                 mig = new Migrator(am, file.Metadata.UnityVersion, string.IsNullOrEmpty(targetUnity) ? file.Metadata.UnityVersion : targetUnity);
                 committed = new HashSet<long>();
                 string name = Path.GetFileName(src);
+                Trace.Line($"file {name}");
 
                 // ---- shaders
                 var shaderInfos = file.GetAssetsOfType(AssetClassID.Shader);
@@ -111,6 +113,7 @@ namespace Forge.Convert
                     string sname = bf["m_ParsedForm"]["m_Name"].AsString;
                     progress?.Invoke($"{name}: shader {si}/{shaderInfos.Count}", -1);
                     Shader2020.Stats st;
+                    Trace.Line($"shader {sname}");
                     try { st = shaders.Convert(bf); }
                     catch (Exception e) { Problems++; Note($"shader {sname}: {e.GetType().Name}: {e.Message}"); if (Environment.GetEnvironmentVariable("FORGE_TRACE") != null) Console.Error.WriteLine(e.StackTrace); continue; }
                     if (st == null) continue;
@@ -214,7 +217,7 @@ namespace Forge.Convert
             int done = 0, total = inline.Count + streamed.Count(i => i.Convert);
             foreach (var batch in Batches(inline, it => At.Bytes(it.Bf["image data"]).Length))
             {
-                Parallel.ForEach(batch, new ParallelOptions { MaxDegreeOfParallelism = threads }, it => TranscodeItem(it, At.Bytes(it.Bf["image data"])));
+                Workers.ForEach(batch, threads, Huge, it => TranscodeItem(it, At.Bytes(it.Bf["image data"])));
                 foreach (var it in batch)
                 {
                     if (it.Res.HasValue) { Apply(it, it.Res.Value, null); Commit(it.Info, it.Bf); TextureCount++; }
@@ -240,7 +243,7 @@ namespace Forge.Convert
                         it.Res = null;
                         if (it.Convert) it.Raw2 = buf; else it.Data = buf;
                     }
-                    Parallel.ForEach(batch.Where(i => i.Convert), new ParallelOptions { MaxDegreeOfParallelism = threads }, it => TranscodeItem(it, it.Raw2));
+                    Workers.ForEach(batch.Where(i => i.Convert), threads, Huge, it => TranscodeItem(it, it.Raw2));
                     foreach (var it in batch)
                     {
                         long pad = (16 - pos % 16) % 16;
@@ -281,9 +284,14 @@ namespace Forge.Convert
             return true;
         }
 
+        /// 16M+ pixel textures need hundreds of MB of scratch: convert those one at a time
+        static bool Huge(Item it) => (long)it.Bf["m_Width"].AsInt * it.Bf["m_Height"].AsInt >= 4096L * 4096;
+
         void TranscodeItem(Item it, byte[] data)
         {
             var bf = it.Bf;
+            string tn = $"texture {bf["m_Name"].AsString} fmt {bf["m_TextureFormat"].AsInt} {bf["m_Width"].AsInt}x{bf["m_Height"].AsInt} mips {(At.Has(bf, "m_MipCount") ? bf["m_MipCount"].AsInt : 1)} images {(At.Has(bf, "m_ImageCount") ? bf["m_ImageCount"].AsInt : 1)} bytes {data?.Length ?? -1}";
+            Trace.Line(tn);
             try
             {
                 it.Res = Tex.Transcode(bf["m_TextureFormat"].AsInt, bf["m_Width"].AsInt, bf["m_Height"].AsInt,
@@ -295,6 +303,7 @@ namespace Forge.Convert
                 lock (Report) Problems++;
                 Note($"texture {bf["m_Name"].AsString}: {e.Message}");
             }
+            Trace.Line("  done " + bf["m_Name"].AsString);
         }
 
         static void Apply(Item it, Tex.Result r, (long off, long size, string path)? stream)
