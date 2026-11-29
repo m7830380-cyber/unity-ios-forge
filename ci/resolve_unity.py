@@ -7,7 +7,7 @@ Uses Unity's public release API. A version that is not public (Enterprise/LTS-ex
 (the R.E.P.O. port ran 2022.3.67f2 data on a 2022.3.62f3 player). Apple-silicon editors are preferred;
 older versions (before 2021.2) only exist for Intel and run under Rosetta.
 """
-import json, sys, urllib.parse, urllib.request
+import json, os, sys, urllib.parse, urllib.request
 
 API = 'https://services.api.unity.com/unity/editor/release/v1/releases'
 
@@ -32,7 +32,8 @@ def resolve(version):
         d = {'results': [finals[0]]}
     r = d['results'][0]
     mac = {dl['architecture']: dl for dl in r['downloads'] if dl['platform'] == 'MAC_OS'}
-    arch = 'ARM64' if 'ARM64' in mac else 'X86_64'
+    want = os.environ.get('UNITY_PREFER_ARCH')
+    arch = want if want in mac else 'ARM64' if 'ARM64' in mac else 'X86_64'
     dl = mac[arch]
     ios = next((m['url'] for m in dl.get('modules', []) if m['id'] == 'ios'), None)
     if not ios:

@@ -21,6 +21,8 @@ concurrency:
   cancel-in-progress: true
 env:
   PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+  # old Unity editors' bundled .NET (script compiler) can die with SIGBUS on current macOS/arm64
+  DOTNET_EnableWriteXorExecute: '0'
 jobs:
   build:
     runs-on: macos-15
@@ -53,7 +55,10 @@ jobs:
 
       - name: Resolve Unity
         id: unity
-        run: python3 ci/resolve_unity.py "$UNITY_WANT" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          # 2021.x exact versions: the Apple-silicon editor's script compiler crashes on macOS 15; use the Intel one (Rosetta)
+          case "$ENGINE_ID" in 2021.*.*) export UNITY_PREFER_ARCH=X86_64;; esac
+          python3 ci/resolve_unity.py "$UNITY_WANT" | tee -a "$GITHUB_OUTPUT"
 
       - name: Restore Unity
         id: unity-cache
@@ -180,7 +185,8 @@ jobs:
           ! grep -rq -e "-mno-thumb" xcode --include=project.pbxproj --include="*.xcconfig"
           ci/full_icalls.sh xcode
           M=xcode/Libraries/ForgeMono
-          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC -DFORGE_MONO_NEW=$(case "$ENGINE_LINE" in 2020.*) echo 0;; *) echo 1;; esac) \
+          MONO_NEW=1; [ "${ENGINE_LINE%%.*}" = 2020 ] && MONO_NEW=0
+          xcrun -sdk iphoneos clang++ -c -arch arm64 -miphoneos-version-min=15.0 -std=c++17 -O2 -g -fPIC -DFORGE_MONO_NEW=$MONO_NEW \
             -I "$M/include" "$M/il2cpp_mono.cpp" -o "$RUNNER_TEMP/il2cpp_mono.o"
           xcrun -sdk iphoneos libtool -static -o "$M/libforgeshim.a" "$RUNNER_TEMP/il2cpp_mono.o"
           nm -gU "$M/libforgeshim.a" | grep -c " _il2cpp_" | xargs echo "shim il2cpp exports:"
