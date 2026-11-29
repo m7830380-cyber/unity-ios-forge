@@ -10,4 +10,4 @@ def sub(rel, old, new):
     p.write_text(s.replace(old, new)); print(f"fixed {rel}")
 
 # objc2 runtime: struct objc_super member is super_class
-sub('mono/utils/mono-threads-mach-helper.c', 'super.class = nsobject;', 'super.super_class = nsobject;')
+sub('mono/utils/mono-threads-mach-helper.c', 'super.class = nsobject;', 'super.super_class = nsobject; /* forge: objc2 */')
