@@ -305,6 +305,7 @@ ZipUnityVersion (NSString *zip)
 // ------------------------------------------------------------------ engines
 @interface ForgeEngine : NSObject
 @property (nonatomic, copy) NSString *line, *unity, *root;
+@property (nonatomic, copy) NSString *ident;   // "6000.3" (line engine) or "6000.3.5f1" (per-version engine)
 @property (nonatomic, copy) NSArray<NSString *> *accepts;   // game lines this engine runs (built in 2020.3: 2019.4-2020.3)
 @property (nonatomic) BOOL builtIn;
 @property (nonatomic, copy) NSString *build;
@@ -330,6 +331,7 @@ BuiltInEngine (void)
 	e.root = NSBundle.mainBundle.bundlePath;
 	e.unity = info [@"ForgeEngineUnity"] ?: @"2020.3.48f1";
 	e.line = info [@"ForgeEngineLine"] ?: LineOf (e.unity);
+	e.ident = e.line;
 	NSString *acc = info [@"ForgeEngineAccepts"] ?: e.line;
 	e.accepts = [acc componentsSeparatedByString: @" "];
 	e.build = info [@"CFBundleVersion"];
@@ -347,6 +349,7 @@ EngineAt (NSString *dir)
 	e.root = dir;
 	e.line = d [@"line"];
 	e.unity = d [@"unity"] ?: e.line;
+	e.ident = [d [@"id"] isKindOfClass: NSString.class] ? d [@"id"] : e.line;
 	e.accepts = [d [@"accepts"] isKindOfClass: NSArray.class] ? d [@"accepts"] : @[ e.line ];
 	e.build = [d [@"build"] description];
 	if (![NSFileManager.defaultManager fileExistsAtPath: e.binary])
@@ -354,24 +357,28 @@ EngineAt (NSString *dir)
 	return e;
 }
 
-// Installed engines, one per line (a downloaded engine replaces the built-in one of its line)
+// Installed engines, one per id (a downloaded line engine replaces the built-in one of its line)
 static NSArray<ForgeEngine *> *
 InstalledEngines (void)
 {
 	NSMutableDictionary<NSString *, ForgeEngine *> *byLine = [NSMutableDictionary new];
 	ForgeEngine *b = BuiltInEngine ();
-	byLine [b.line] = b;
+	byLine [b.ident] = b;
 	for (NSString *d in [NSFileManager.defaultManager contentsOfDirectoryAtPath: EnginesDir () error: nil]) {
 		if ([d hasPrefix: @"."])
 			continue;
 		ForgeEngine *e = EngineAt ([EnginesDir () stringByAppendingPathComponent: d]);
 		if (e)
-			byLine [e.line] = e;
+			byLine [e.ident] = e;
 	}
 	return [byLine.allValues sortedArrayUsingComparator: ^NSComparisonResult (ForgeEngine *a, ForgeEngine *c) {
-		return [a.line compare: c.line options: NSNumericSearch];
+		NSComparisonResult r = [a.line compare: c.line options: NSNumericSearch];
+		return r != NSOrderedSame ? r : [a.ident compare: c.ident options: NSNumericSearch];
 	}];
 }
+
+// ids of the engines published in the engine source (filled by the Engines tab's catalog refresh)
+static NSSet<NSString *> *g_catalog_ids;
 
 // The engine line a game of this Unity version needs
 static NSString *
@@ -380,6 +387,9 @@ NeededLine (NSString *unity)
 	NSString *l = LineOf (unity);
 	if (!l)
 		return nil;
+	// a per-version engine of exactly this Unity version, when one is published
+	if ([g_catalog_ids containsObject: unity])
+		return unity;
 	for (ForgeEngine *e in InstalledEngines ())
 		if ([e.accepts containsObject: l])
 			return e.line;
@@ -395,7 +405,15 @@ EngineForUnity (NSString *unity)
 	NSString *l = LineOf (unity);
 	if (!l)
 		return nil;
-	for (ForgeEngine *e in InstalledEngines ())
+	// 1. built for exactly this version  2. the line engine  3. any engine running the line (newest patch first)
+	NSArray<ForgeEngine *> *all = InstalledEngines ();
+	for (ForgeEngine *e in all)
+		if ([e.unity isEqualToString: unity] && [e.accepts containsObject: l])
+			return e;
+	for (ForgeEngine *e in all)
+		if ([e.ident isEqualToString: l])
+			return e;
+	for (ForgeEngine *e in all.reverseObjectEnumerator)
 		if ([e.accepts containsObject: l])
 			return e;
 	return nil;
@@ -624,11 +642,11 @@ GitHubRequest (NSString *url, NSString *accept)
 			e = EngineAt (root);
 			if (!e)
 				err = @"This zip is not a Forge engine (no engine.json / UnityFramework.framework).";
-			else if (line && ![e.line isEqualToString: line])
-				err = [NSString stringWithFormat: @"Expected the Unity %@ engine, the zip has %@.", line, e.line];
+			else if (line && ![e.ident isEqualToString: line])
+				err = [NSString stringWithFormat: @"Expected the Unity %@ engine, the zip has %@.", line, e.ident];
 			else {
 				chmod (e.binary.fileSystemRepresentation, 0755);
-				NSString *dst = [EnginesDir () stringByAppendingPathComponent: e.line];
+				NSString *dst = [EnginesDir () stringByAppendingPathComponent: e.ident];
 				[fm removeItemAtPath: dst error: nil];
 				NSError *mv = nil;
 				if (![fm moveItemAtPath: root toPath: dst error: &mv])
@@ -638,7 +656,7 @@ GitHubRequest (NSString *url, NSString *accept)
 		[fm removeItemAtPath: tmp error: nil];
 		dispatch_async (dispatch_get_main_queue (), ^{
 			[self.progress removeObjectForKey: key];
-			[self done: e.line ?: key error: err];
+			[self done: e.ident ?: key error: err];
 		});
 	});
 }
@@ -769,7 +787,8 @@ progress_cb (const char *msg, float frac)
 @property (nonatomic, strong) NSArray<NSDictionary *> *games;
 @property (nonatomic, strong) NSArray<NSDictionary *> *zips;            // name, path, unity
 @property (nonatomic, strong) NSArray<ForgeEngine *> *engines;
-@property (nonatomic, strong) NSArray<NSDictionary *> *catalog;         // line, asset
+@property (nonatomic, strong) NSArray<NSDictionary *> *catalog;         // line (engine id: line or exact version), asset
+@property (nonatomic, strong) NSMutableSet<NSString *> *expanded;       // Unity lines opened in the download list
 @property (nonatomic, strong) NSArray<NSString *> *missing;             // lines needed by games/zips, not installed
 @property (nonatomic, copy) NSString *catalogNote;
 @property (nonatomic, copy) NSString *highlightLine;
@@ -984,7 +1003,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		[vc reload];
 		if (err)
 			Alert (vc, [NSString stringWithFormat: @"Unity %@ engine", line], err);
-		else if (g_engine && [g_engine.line isEqualToString: line])
+		else if (g_engine && [g_engine.ident isEqualToString: line])
 			Alert (vc, [NSString stringWithFormat: @"Unity %@ engine installed", line],
 			       @"The old copy of this engine is still running. Close ReForge and open it again (with JIT) to use the new one.");
 	};
@@ -1055,7 +1074,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	_empty.hidden = _tab != 0 || _games.count || _zips.count;
 	_table.hidden = _tab == 0;
 	NSString *build = NSBundle.mainBundle.infoDictionary [@"CFBundleShortVersionString"] ?: @"";
-	_engineNote.text = g_engine ? [NSString stringWithFormat: @"● Unity %@ engine running\nReForge %@", g_engine.line, build]
+	_engineNote.text = g_engine ? [NSString stringWithFormat: @"● Unity %@ engine running\nReForge %@", g_engine.ident, build]
 	                            : [NSString stringWithFormat: @"No engine loaded yet\nReForge %@", build];
 	_engineNote.textColor = g_engine ? Good () : Dim ();
 }
@@ -1204,7 +1223,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		    else if (code != 200 || ![rel isKindOfClass: NSDictionary.class])
 			    note = [NSString stringWithFormat: @"Engine list unavailable (HTTP %ld).", (long) code];
 		    else {
-			    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern: @"^engine-(\\d+\\.\\d+)\\.zip$" options: 0 error: nil];
+			    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern: @"^engine-(\\d+\\.\\d+(?:\\.\\d+[abfp]\\d+)?)\\.zip$" options: 0 error: nil];
 			    for (NSDictionary *a in rel [@"assets"]) {
 				    NSString *n = a [@"name"];
 				    NSTextCheckingResult *m = [n isKindOfClass: NSString.class] ? [re firstMatchInString: n options: 0 range: NSMakeRange (0, n.length)] : nil;
@@ -1217,6 +1236,10 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		    dispatch_async (dispatch_get_main_queue (), ^{
 			    self.catalog = cat;
 			    self.catalogNote = note;
+			    NSMutableSet *ids = [NSMutableSet new];
+			    for (NSDictionary *c in cat)
+				    [ids addObject: c [@"line"]];
+			    g_catalog_ids = ids;
 			    [self reload];
 		    });
 	    }];
@@ -1233,7 +1256,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 - (ForgeEngine *)installed: (NSString *)line
 {
 	for (ForgeEngine *e in _engines)
-		if ([e.line isEqualToString: line])
+		if ([e.ident isEqualToString: line])
 			return e;
 	return nil;
 }
@@ -1246,6 +1269,37 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	for (NSString *l in _missing)
 		[s addObject: l];
 	return [s.array sortedArrayUsingComparator: ^NSComparisonResult (NSString *a, NSString *b) { return [a compare: b options: NSNumericSearch]; }];
+}
+// The download list grouped by Unity line: a line with one engine is a single row; a line with per-version engines is
+// a header row (tap to open) followed, when open, by its engines (line engine first, then newest version first).
+// Each row: @{ id, header: @YES/@NO, count }
+- (NSArray<NSDictionary *> *)downloadRows
+{
+	NSMutableDictionary<NSString *, NSMutableArray *> *byLine = [NSMutableDictionary new];
+	for (NSString *i in [self downloadLines]) {
+		NSString *l = LineOf (i) ?: i;
+		if (!byLine [l])
+			byLine [l] = [NSMutableArray new];
+		[byLine [l] addObject: i];
+	}
+	NSMutableArray *rows = [NSMutableArray new];
+	for (NSString *l in [byLine.allKeys sortedArrayUsingComparator: ^NSComparisonResult (NSString *a, NSString *b) { return [b compare: a options: NSNumericSearch]; }]) {
+		NSArray *ids = [byLine [l] sortedArrayUsingComparator: ^NSComparisonResult (NSString *a, NSString *b) {
+			if ([a isEqualToString: l]) return NSOrderedAscending;
+			if ([b isEqualToString: l]) return NSOrderedDescending;
+			return [b compare: a options: NSNumericSearch];
+		}];
+		if (ids.count == 1 && [ids [0] isEqualToString: l]) {
+			[rows addObject: @{ @"id": l, @"header": @NO }];
+			continue;
+		}
+		[rows addObject: @{ @"id": l, @"header": @YES, @"count": @(ids.count) }];
+		BOOL open = [_expanded containsObject: l] || (_highlightLine && [LineOf (_highlightLine) ?: _highlightLine isEqualToString: l]);
+		if (open)
+			for (NSString *i in ids)
+				[rows addObject: @{ @"id": i, @"header": @NO, @"child": @YES }];
+	}
+	return rows;
 }
 - (NSArray<NSString *> *)neededBy: (NSString *)line
 {
@@ -1270,7 +1324,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 {
 	s = [self sec: s];
 	if (s == 0)
-		return @"A game runs on the engine of its Unity line (2022.3.x games on the 2022.3 engine). One engine runs per session: switching engines means reopening ReForge.";
+		return @"A game runs on the engine built for its exact Unity version when you have it, otherwise on its line's engine (2022.3.x games on the 2022.3 engine). One engine runs per session: switching engines means reopening ReForge.";
 	if (s == 1)
 		return _catalogNote;
 	return [NSString stringWithFormat: @"Engines come from the release “engines” of %@.", Source ()];
@@ -1297,7 +1351,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	if (s == 0)
 		return _engines.count;
 	if (s == 1)
-		return [self downloadLines].count;
+		return [self downloadRows].count;
 	return 4;
 }
 - (UITableViewCell *)cellWithIcon: (NSString *)icon tint: (UIColor *)tint
@@ -1330,16 +1384,44 @@ Chip (NSString *t, UIColor *c)
 		ForgeEngine *e = _engines [ip.row];
 		BOOL running = g_engine && [g_engine.root isEqualToString: e.root];
 		UITableViewCell *c = [self cellWithIcon: @"cpu.fill" tint: running ? Good () : Accent ()];
-		c.textLabel.text = [NSString stringWithFormat: @"Unity %@", e.line];
+		c.textLabel.text = [NSString stringWithFormat: @"Unity %@", e.ident];
 		NSMutableString *d = [NSMutableString stringWithFormat: @"%@ · %@", e.unity, e.builtIn ? @"built in" : @"downloaded"];
+		if (![e.ident isEqualToString: e.line])
+			[d appendString: @" · exact-version engine"];
 		if (e.accepts.count > 1 || ![e.accepts.firstObject isEqualToString: e.line])
 			[d appendFormat: @"\nRuns games made with Unity %@", [e.accepts componentsJoinedByString: @", "]];
 		c.detailTextLabel.text = d;
 		c.accessoryView = running ? Chip (@"RUNNING", Good ()) : Chip (@"INSTALLED", Dim ());
 		return c;
 	}
+	if (s == 1 && [[self downloadRows] [ip.row] [@"header"] boolValue]) {
+		NSDictionary *row = [self downloadRows] [ip.row];
+		NSString *l = row [@"id"];
+		NSMutableArray *need = [NSMutableArray new];
+		NSUInteger have = 0;
+		for (NSString *i in [self downloadLines])
+			if ([(LineOf (i) ?: i) isEqualToString: l]) {
+				[need addObjectsFromArray: [self installed: i] ? @[] : [self neededBy: i]];
+				have += [self installed: i] ? 1 : 0;
+			}
+		BOOL open = [_expanded containsObject: l];
+		UITableViewCell *c = [self cellWithIcon: open ? @"chevron.down.circle.fill" : @"chevron.right.circle.fill" tint: need.count ? Warn () : Accent ()];
+		c.textLabel.text = [NSString stringWithFormat: @"Unity %@", l];
+		NSMutableString *d = [NSMutableString stringWithFormat: @"%@ engine%@", row [@"count"], [row [@"count"] integerValue] == 1 ? @"" : @"s"];
+		if (have)
+			[d appendFormat: @" · %lu installed", (unsigned long) have];
+		[d appendString: open ? @" · tap to close" : @" · tap to see versions"];
+		if (need.count)
+			[d appendFormat: @"\nNeeded by %@", [need componentsJoinedByString: @", "]];
+		c.detailTextLabel.text = d;
+		if (need.count)
+			c.detailTextLabel.textColor = Warn ();
+		c.accessoryView = Chip ([row [@"count"] description], Dim ());
+		return c;
+	}
 	if (s == 1) {
-		NSString *line = [self downloadLines] [ip.row];
+		NSDictionary *row = [self downloadRows] [ip.row];
+		NSString *line = row [@"id"];
 		NSDictionary *cat = [self catalogEntry: line];
 		ForgeEngine *have = [self installed: line];
 		NSNumber *p = ForgeDownloads.shared.progress [line];
@@ -1347,8 +1429,16 @@ Chip (NSString *t, UIColor *c)
 		BOOL wanted = need.count && !have;
 		UITableViewCell *c = [self cellWithIcon: p ? @"arrow.down.circle.fill" : have ? @"checkmark.circle.fill" : @"arrow.down.circle"
 		                                   tint: wanted ? Warn () : have ? Good () : cat ? Accent () : Dim ()];
-		c.textLabel.text = [NSString stringWithFormat: @"Unity %@", line];
+		BOOL lineEngine = [line isEqualToString: LineOf (line) ?: line] || !LineOf (line);
+		c.textLabel.text = [row [@"child"] boolValue] && lineEngine ? [NSString stringWithFormat: @"Unity %@ · newest patch", line]
+		                                                                : [NSString stringWithFormat: @"Unity %@", line];
+		if ([row [@"child"] boolValue])
+			c.indentationLevel = 2;
 		NSMutableString *d = [NSMutableString new];
+		if (lineEngine && cat)
+			[d appendString: @"Runs every version of the line · "];
+		else if (cat)
+			[d appendString: @"Built for exactly this version · "];
 		if (cat)
 			[d appendFormat: @"%.0f MB", [cat [@"asset"] [@"size"] doubleValue] / 1048576.0];
 		else
@@ -1396,7 +1486,7 @@ Chip (NSString *t, UIColor *c)
 		ForgeEngine *e = _engines [ip.row];
 		if (e.builtIn)
 			return;
-		UIAlertController *a = [UIAlertController alertControllerWithTitle: [NSString stringWithFormat: @"Unity %@ engine", e.line] message: e.unity preferredStyle: UIAlertControllerStyleActionSheet];
+		UIAlertController *a = [UIAlertController alertControllerWithTitle: [NSString stringWithFormat: @"Unity %@ engine", e.ident] message: e.unity preferredStyle: UIAlertControllerStyleActionSheet];
 		[a addAction: [UIAlertAction actionWithTitle: @"Delete engine" style: UIAlertActionStyleDestructive handler: ^(UIAlertAction *x) {
 			if (g_engine && [g_engine.root isEqualToString: e.root]) {
 				Alert (self, @"Engine in use", @"This engine is running. Close ReForge and open it again, then delete it.");
@@ -1412,7 +1502,20 @@ Chip (NSString *t, UIColor *c)
 		return;
 	}
 	if (s == 1) {
-		NSString *line = [self downloadLines] [ip.row];
+		NSDictionary *row = [self downloadRows] [ip.row];
+		NSString *line = row [@"id"];
+		if ([row [@"header"] boolValue]) {
+			if (!_expanded)
+				_expanded = [NSMutableSet new];
+			if ([_expanded containsObject: line])
+				[_expanded removeObject: line];
+			else
+				[_expanded addObject: line];
+			if (_highlightLine && [(LineOf (_highlightLine) ?: _highlightLine) isEqualToString: line])
+				_highlightLine = nil;
+			[t reloadSections: [NSIndexSet indexSetWithIndex: ip.section] withRowAnimation: UITableViewRowAnimationAutomatic];
+			return;
+		}
 		NSDictionary *cat = [self catalogEntry: line];
 		if (ForgeDownloads.shared.progress [line])
 			return;
@@ -1509,15 +1612,15 @@ Chip (NSString *t, UIColor *c)
 		[self presentViewController: a animated: YES completion: nil];
 		return nil;
 	}
-	if (ForgeDownloads.shared.progress [e.line]) {
-		Alert (self, @"Engine is being installed", [NSString stringWithFormat: @"Wait for the Unity %@ engine download to finish.", e.line]);
+	if (ForgeDownloads.shared.progress [e.ident]) {
+		Alert (self, @"Engine is being installed", [NSString stringWithFormat: @"Wait for the Unity %@ engine download to finish.", e.ident]);
 		return nil;
 	}
 	NSString *err = LoadEngine (e);
 	if ([err isEqualToString: @"switch"]) {
 		UIAlertController *a = [UIAlertController alertControllerWithTitle: @"Different engine"
 		    message: [NSString stringWithFormat: @"ReForge is running the Unity %@ engine in this session; %@ needs Unity %@. Close ReForge, open it again from TrollStore with JIT, then %@ it.",
-		                                         g_engine.line, name, e.line, what]
+		                                         g_engine.ident, name, e.ident, what]
 		    preferredStyle: UIAlertControllerStyleAlert];
 		[a addAction: [UIAlertAction actionWithTitle: @"Close ReForge" style: UIAlertActionStyleDestructive handler: ^(UIAlertAction *x) { exit (0); }]];
 		[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
