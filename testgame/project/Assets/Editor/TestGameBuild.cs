@@ -118,6 +118,7 @@ public static class TestGameBuild
 
         string scenePath = "Assets/Scenes/Main.unity";
         EditorSceneManager.SaveScene(scene, scenePath);
+        EditorSceneManager.SaveScene(scene, "Assets/Scenes/Second.unity", true);   // for a scene AssetBundle
         AssetDatabase.SaveAssets();
 
         // ---- player
@@ -139,6 +140,36 @@ public static class TestGameBuild
         if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded) throw new Exception("player build failed");
         string data = Path.Combine(outDir, "ForgeTest_Data");
         Log("data: " + string.Join(" ", Directory.GetFiles(data).Select(Path.GetFileName)));
+
+        // ---- AssetBundles in the game's own folder (like games that load them by path): LZMA and LZ4, assets + a scene
+        Directory.CreateDirectory("Assets/Bundled");
+        var mesh = new Mesh { name = "bundled_grid" };
+        var verts = new Vector3[64 * 64]; var uvs = new Vector2[verts.Length];
+        for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { verts[y * 64 + x] = new Vector3(x * 0.1f, Mathf.Sin(x * 0.3f) * 0.2f, y * 0.1f); uvs[y * 64 + x] = new Vector2(x / 63f, y / 63f); }
+        var tris = new System.Collections.Generic.List<int>();
+        for (int y = 0; y < 63; y++) for (int x = 0; x < 63; x++) { int i = y * 64 + x; tris.AddRange(new[] { i, i + 64, i + 1, i + 1, i + 64, i + 65 }); }
+        mesh.vertices = verts; mesh.uv = uvs; mesh.triangles = tris.ToArray(); mesh.RecalculateNormals();
+        AssetDatabase.CreateAsset(mesh, "Assets/Bundled/grid.asset");
+        var gridGo = new GameObject("BundledGrid", typeof(MeshFilter), typeof(MeshRenderer));
+        gridGo.GetComponent<MeshFilter>().sharedMesh = mesh;
+        gridGo.GetComponent<MeshRenderer>().sharedMaterial = mLit;
+        PrefabUtility.SaveAsPrefabAsset(gridGo, "Assets/Bundled/grid.prefab");
+        UnityEngine.Object.DestroyImmediate(gridGo);
+        AssetDatabase.SaveAssets();
+        var builds = new[]
+        {
+            new AssetBundleBuild { assetBundleName = "things.unity3d", assetNames = new[] { "Assets/Bundled/grid.prefab", "Assets/Textures/big.png", "Assets/Materials/unlit.mat" } },
+            new AssetBundleBuild { assetBundleName = "second.unity3d", assetNames = new[] { "Assets/Scenes/Second.unity" } },
+        };
+        foreach (var (dir, o) in new[] { ("Bundles", BuildAssetBundleOptions.None), ("BundlesLz4", BuildAssetBundleOptions.ChunkBasedCompression) })
+        {
+            string bd = Path.Combine(data, "Data", dir);
+            Directory.CreateDirectory(bd);
+            var man = BuildPipeline.BuildAssetBundles(bd, builds, o, BuildTarget.StandaloneWindows64);
+            if (man == null) throw new Exception("bundle build failed: " + dir);
+            foreach (var f in Directory.GetFiles(bd, "*.manifest")) File.Delete(f);
+            Log($"bundles {dir}: " + string.Join(" ", Directory.GetFiles(bd).Select(f => Path.GetFileName(f) + "=" + new FileInfo(f).Length)));
+        }
     }
 
     static GameObject Prim(PrimitiveType t, Vector3 p, Material m)
