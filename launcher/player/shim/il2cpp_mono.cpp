@@ -402,10 +402,9 @@ convert_in (MonoDomain *dom, int argc, const char **argv)
 	return ret ? *(int *) mono_object_unbox (ret) : -104;
 }
 
-API int forge_convert_run (int argc, const char **argv)
+static int
+convert_body (int argc, const char **argv)
 {
-	if (!mono_ensure ("Forge"))
-		return -100;
 	pthread_mutex_lock (&g_convert_lock);
 	pick_convert_dir ();
 	set_search_path ();
@@ -433,6 +432,84 @@ API int forge_convert_run (int argc, const char **argv)
 	pthread_mutex_unlock (&g_convert_lock);
 	flog ("importer finished: %d", rc);
 	return rc;
+}
+
+#if FORGE_MONO_NEW
+// The launcher calls in on a GCD worker thread, which GCD ends a few seconds after it goes idle. On the 2021+ Mono
+// (Boehm) a thread that was attached and then ends crashes in GC_destroy_thread_local, typically while the game
+// started after the import is booting. So the importer runs on one thread of its own that never ends (64 MB stack
+// for the deep typetrees of big shaders); callers hand it the job and wait.
+static pthread_mutex_t g_job_m = PTHREAD_MUTEX_INITIALIZER, g_job_caller = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_job_c = PTHREAD_COND_INITIALIZER;
+static int g_job_state, g_job_argc, g_job_rc;   // state: 0 idle, 1 posted, 2 done
+static const char **g_job_argv;
+
+static void *
+convert_thread (void *)
+{
+#ifdef __APPLE__
+	pthread_setname_np ("forge-import");
+#endif
+	pthread_mutex_lock (&g_job_m);
+	for (;;) {
+		while (g_job_state != 1)
+			pthread_cond_wait (&g_job_c, &g_job_m);
+		int argc = g_job_argc;
+		const char **argv = g_job_argv;
+		pthread_mutex_unlock (&g_job_m);
+		int rc = convert_body (argc, argv);
+		pthread_mutex_lock (&g_job_m);
+		g_job_rc = rc;
+		g_job_state = 2;
+		pthread_cond_broadcast (&g_job_c);
+	}
+	return NULL;
+}
+
+static bool
+convert_thread_start (void)
+{
+	static bool started;
+	if (started)
+		return true;
+	pthread_attr_t at;
+	pthread_attr_init (&at);
+	pthread_attr_setstacksize (&at, 64 << 20);
+	pthread_attr_setdetachstate (&at, PTHREAD_CREATE_DETACHED);
+	pthread_t t;
+	started = pthread_create (&t, &at, convert_thread, NULL) == 0;
+	pthread_attr_destroy (&at);
+	if (!started)
+		flog ("importer thread: pthread_create failed");
+	return started;
+}
+#endif
+
+API int forge_convert_run (int argc, const char **argv)
+{
+	if (!mono_ensure ("Forge"))
+		return -100;
+#if FORGE_MONO_NEW
+	pthread_mutex_lock (&g_job_caller);
+	if (!convert_thread_start ()) {
+		pthread_mutex_unlock (&g_job_caller);
+		return -105;
+	}
+	pthread_mutex_lock (&g_job_m);
+	g_job_argc = argc;
+	g_job_argv = argv;
+	g_job_state = 1;
+	pthread_cond_broadcast (&g_job_c);
+	while (g_job_state != 2)
+		pthread_cond_wait (&g_job_c, &g_job_m);
+	int rc = g_job_rc;
+	g_job_state = 0;
+	pthread_mutex_unlock (&g_job_m);
+	pthread_mutex_unlock (&g_job_caller);
+	return rc;
+#else
+	return convert_body (argc, argv);
+#endif
 }
 
 API void il2cpp_shutdown () { flog ("il2cpp_shutdown"); }
