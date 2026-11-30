@@ -34,6 +34,7 @@ namespace ForgeTouch
         string toast;
         float toastUntil, lastUiTouch, reAutoAt = -1, fpsSmooth, saveAt = -1, quitAt = -1;
         int lastW, lastH;
+        int preCullProbeState;
         Color accent = new Color(0.545f, 0.361f, 0.965f);
 
         class Finger
@@ -75,6 +76,22 @@ namespace ForgeTouch
             VInput.VMousePosition = new Vector3(Screen.width / 2f, Screen.height / 2f, 0);
             ApplyOrientation();
             lastW = Screen.width; lastH = Screen.height;
+            Camera.onPreCull += OnPreCullProbe;
+        }
+
+        void OnPreCullProbe(Camera c)
+        {
+            if (preCullProbeState != 2)
+            {
+                preCullProbeState = 2;
+                Debug.Log("[Forge] Camera.onPreCull fired: " + (c ? c.name : "null") + " tag=" + (c ? c.tag : ""));
+            }
+            Camera.onPreCull -= OnPreCullProbe;
+        }
+
+        void OnDestroy()
+        {
+            Camera.onPreCull -= OnPreCullProbe;
         }
 
         bool PlayMode => IosCursor.LockState != CursorLockMode.None || !IosCursor.Visible;
@@ -220,6 +237,11 @@ namespace ForgeTouch
             }
             if (saveAt > 0 && Time.unscaledTime >= saveAt) { saveAt = -1; layout.Save(); }
             if (quitAt > 0 && Time.unscaledTime >= quitAt) Environment.Exit(0);
+            if (preCullProbeState == 0 && Time.unscaledTime > 5f)
+            {
+                preCullProbeState = 1;
+                Debug.LogWarning("[Forge] Camera.onPreCull has not fired after 5s");
+            }
             float dt = Time.unscaledDeltaTime;
             if (dt > 0) fpsSmooth = fpsSmooth <= 0 ? 1f / dt : Mathf.Lerp(fpsSmooth, 1f / dt, 0.05f);
 
