@@ -1,0 +1,49 @@
+name: Touch layer
+# The in-game touch layer (mod/) on its own: forge-touch.zip next to the engines in the private repo, with
+# ForgeTouch-ns20.dll (built against the 2020.3 engine, for 2019.4-2021.3 engines) and ForgeTouch-ns21.dll (built
+# against the 2022.3 engine, for 2022.3+). The app fetches it whenever it changed and uses it at Play instead of the
+# engine's own copy, so touch UI fixes need no engine rebuild. Unity's managed DLLs come from the published engines.
+on:
+  workflow_dispatch:
+  push:
+    paths: [mod/**, .github/workflows/touch.yml]
+permissions:
+  contents: read
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+          mkdir -p "$RUNNER_TEMP/z"
+          for pair in "2020.3 netstandard2.0 ns20" "2022.3 netstandard2.1 ns21"; do
+            set -- $pair
+            E="$RUNNER_TEMP/e-$1"; mkdir -p "$E"
+            gh release download engines -p "engine-$1.zip" -D "$E" --repo "$PRIVATE_REPO"
+            (cd "$E" && unzip -q "engine-$1.zip" '*/MonoRuntime/Managed/*' '*/MonoRuntime/Forge/ForgeShim.dll' && rm "engine-$1.zip")
+            M=$(dirname "$(find "$E" -name UnityEngine.CoreModule.dll | head -n 1)")
+            S=$(find "$E" -name ForgeShim.dll | head -n 1)
+            [ -d "$M" ] && [ -f "$S" ] || { echo "engine $1: managed DLLs not found"; exit 1; }
+            rm -rf "$RUNNER_TEMP/src" && cp -r mod "$RUNNER_TEMP/src"
+            sed -i "s#<TargetFramework>[^<]*<#<TargetFramework>$2<#" "$RUNNER_TEMP/src/ForgeTouch.csproj"
+            dotnet build "$RUNNER_TEMP/src/ForgeTouch.csproj" -c Release -p:ManagedDir="$M" -p:ShimDll="$S" -o "$RUNNER_TEMP/b-$3" -v q -nologo > "$RUNNER_TEMP/dn.log" 2>&1 || { grep -E "error [A-Z]+[0-9]+" "$RUNNER_TEMP/dn.log" | sed -E 's/ \[[^]]*\]$//; s#^.*/##' | sort -u | head -n 25; exit 1; }
+            cp "$RUNNER_TEMP/b-$3/ForgeTouch.dll" "$RUNNER_TEMP/z/ForgeTouch-$3.dll"
+            rm -rf "$E"
+          done
+          (cd "$RUNNER_TEMP/z" && zip -q ../forge-touch.zip *)
+          ls -la "$RUNNER_TEMP/forge-touch.zip"
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: gh release upload engines "$RUNNER_TEMP/forge-touch.zip" --clobber --repo "$PRIVATE_REPO"

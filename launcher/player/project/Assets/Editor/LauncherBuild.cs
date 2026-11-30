@@ -262,7 +262,7 @@ public static class LauncherBuild
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lz");
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lc++");
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-Wl,-dead_strip_dylibs");
-        foreach (var f in new[] { "UIKit", "Foundation", "CoreGraphics", "QuartzCore" })
+        foreach (var f in new[] { "UIKit", "Foundation", "CoreGraphics", "QuartzCore", "PhotosUI" })
             proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-Wl,-framework," + f);
         Log("launcher app: " + mainRel + " <- " + Path.GetFileName(appSrc));
 
@@ -279,6 +279,14 @@ public static class LauncherBuild
         plist.root.SetBoolean("UIFileSharingEnabled", true);
         plist.root.SetBoolean("LSSupportsOpeningDocumentsInPlace", true);
         plist.root.SetBoolean("CADisableMinimumFrameDurationOnPhone", true);
+        // the launcher rotates freely (Settings → Appearance); a game's orientation is set by its touch layer at boot
+        foreach (var key in new[] { "UISupportedInterfaceOrientations", "UISupportedInterfaceOrientations~ipad" })
+        {
+            var o = plist.root.CreateArray(key);
+            o.AddString("UIInterfaceOrientationPortrait");
+            o.AddString("UIInterfaceOrientationLandscapeLeft");
+            o.AddString("UIInterfaceOrientationLandscapeRight");
+        }
         string line = Env("FORGE_ENGINE_LINE") ?? string.Join(".", Application.unityVersion.Split('.').Take(2));
         plist.root.SetString("ForgeEngineLine", line);
         plist.root.SetString("ForgeEngineUnity", Application.unityVersion);

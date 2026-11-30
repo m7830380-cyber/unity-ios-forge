@@ -8,6 +8,7 @@
 // of the same line replaces the built-in one until it is deleted.
 
 #import <UIKit/UIKit.h>
+#import <PhotosUI/PhotosUI.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/ldsyms.h>
@@ -45,17 +46,150 @@ Alert (UIViewController *on, NSString *title, NSString *msg)
 	[on presentViewController: a animated: YES completion: nil];
 }
 
-// ------------------------------------------------------------------ ReForge look: near-black, violet accent
+// ------------------------------------------------------------------ ReForge look: themes (Settings → Appearance)
 static UIColor *RGB (uint32_t h, CGFloat a) { return [UIColor colorWithRed: ((h >> 16) & 255) / 255.0 green: ((h >> 8) & 255) / 255.0 blue: (h & 255) / 255.0 alpha: a]; }
-static UIColor *BG (void) { return RGB (0x060608, 1); }
-static UIColor *Surface (void) { return RGB (0x0F0F13, 1); }
-static UIColor *Surface2 (void) { return RGB (0x18181E, 1); }
-static UIColor *Stroke (void) { return [UIColor colorWithWhite: 1 alpha: 0.07]; }
-static UIColor *Ink (void) { return RGB (0xF3F3F6, 1); }
-static UIColor *Dim (void) { return RGB (0x8A8A97, 1); }
-static UIColor *Accent (void) { return RGB (0x8B5CF6, 1); }
-static UIColor *Warn (void) { return RGB (0xF5B44A, 1); }
-static UIColor *Good (void) { return RGB (0x34D399, 1); }
+
+typedef struct {
+	const char *name;
+	uint32_t bg, surface, surface2, ink, dim, accent, onAccent;
+	BOOL light;
+	CGFloat hue0, hueSpan, sat;   // game card gradients: hue band and saturation
+} RFTheme;
+
+static const RFTheme kThemes [] = {
+	{ "Violet",   0x060608, 0x0F0F13, 0x18181E, 0xF3F3F6, 0x8A8A97, 0x8B5CF6, 0xFFFFFF, NO,  0.62, 0.26, 0.62 },
+	{ "Ocean",    0x05070D, 0x0B111C, 0x131B2A, 0xEEF2FA, 0x8091AA, 0x3B82F6, 0xFFFFFF, NO,  0.53, 0.14, 0.65 },
+	{ "Teal",     0x040A0A, 0x0A1414, 0x112020, 0xECF7F6, 0x7F9C99, 0x14B8A6, 0xFFFFFF, NO,  0.44, 0.12, 0.60 },
+	{ "Forest",   0x050906, 0x0C130E, 0x142019, 0xEEF6F0, 0x84988A, 0x22C55E, 0xFFFFFF, NO,  0.24, 0.16, 0.55 },
+	{ "Ember",    0x0A0605, 0x140D0B, 0x1F1512, 0xF7F1EE, 0x9C8A84, 0xF97316, 0xFFFFFF, NO,  0.97, 0.12, 0.70 },
+	{ "Rose",     0x0A0508, 0x150B11, 0x21121A, 0xF8EEF3, 0xA08894, 0xEC4899, 0xFFFFFF, NO,  0.86, 0.12, 0.60 },
+	{ "Graphite", 0x0A0A0A, 0x141414, 0x1F1F1F, 0xF5F5F5, 0x8E8E8E, 0xE5E5E5, 0x111111, NO,  0.00, 1.00, 0.00 },
+	{ "Paper",    0xF2F2F5, 0xFFFFFF, 0xE8E8EE, 0x15151B, 0x6B6B78, 0x7C3AED, 0xFFFFFF, YES, 0.62, 0.26, 0.45 },
+};
+static const int kThemeCount = (int) (sizeof (kThemes) / sizeof (kThemes [0]));
+
+static int
+ThemeIndex (void)
+{
+	NSInteger i = [NSUserDefaults.standardUserDefaults integerForKey: @"theme"];
+	return i >= 0 && i < kThemeCount ? (int) i : 0;
+}
+static const RFTheme &T (void) { return kThemes [ThemeIndex ()]; }
+static UIColor *BG (void) { return RGB (T ().bg, 1); }
+static UIColor *Surface (void) { return RGB (T ().surface, 1); }
+static UIColor *Surface2 (void) { return RGB (T ().surface2, 1); }
+static UIColor *Stroke (void) { return T ().light ? [UIColor colorWithWhite: 0 alpha: 0.08] : [UIColor colorWithWhite: 1 alpha: 0.07]; }
+static UIColor *Ink (void) { return RGB (T ().ink, 1); }
+static UIColor *Dim (void) { return RGB (T ().dim, 1); }
+static UIColor *Accent (void) { return RGB (T ().accent, 1); }
+static UIColor *OnAccent (void) { return RGB (T ().onAccent, 1); }
+static UIColor *Warn (void) { return T ().light ? RGB (0xC27803, 1) : RGB (0xF5B44A, 1); }
+static UIColor *Good (void) { return T ().light ? RGB (0x059669, 1) : RGB (0x34D399, 1); }
+static UIColor *Bad (void) { return T ().light ? RGB (0xDC2626, 1) : RGB (0xF87171, 1); }
+static NSString *AccentHex (void) { return [NSString stringWithFormat: @"%06X", T ().accent]; }
+
+// ------------------------------------------------------------------ launcher preferences
+// orientation: 0 auto-rotate, 1 landscape, 2 portrait. cardSize: 0 small, 1 medium, 2 large. sort: 0 recent, 1 name
+static NSInteger Pref (NSString *k) { return [NSUserDefaults.standardUserDefaults integerForKey: k]; }
+static void SetPref (NSString *k, NSInteger v) { [NSUserDefaults.standardUserDefaults setInteger: v forKey: k]; }
+static UIInterfaceOrientationMask g_force_mask;   // set briefly while rotating to a game's orientation
+static UIInterfaceOrientationMask
+LauncherMask (void)
+{
+	if (g_force_mask)
+		return g_force_mask;
+	switch (Pref (@"orientation")) {
+	case 1: return UIInterfaceOrientationMaskLandscape;
+	case 2: return UIInterfaceOrientationMaskPortrait;
+	default: return UIInterfaceOrientationMaskAllButUpsideDown;
+	}
+}
+
+// ------------------------------------------------------------------ per-game launcher data
+// Kept out of the game folder (re-convert rewrites game.json): display name and last-played time in the user
+// defaults, keyed by the game's folder name; the custom icon in Documents/Forge/Icons/<folder>.png.
+static NSString *IconsDir (void) { return [ForgeDir () stringByAppendingPathComponent: @"Icons"]; }
+static NSString *IconPath (NSString *gameDir) { return [IconsDir () stringByAppendingPathComponent: [gameDir.lastPathComponent stringByAppendingPathExtension: @"png"]]; }
+
+static NSDictionary *
+GameMeta (NSString *gameDir)
+{
+	NSDictionary *all = [NSUserDefaults.standardUserDefaults dictionaryForKey: @"gameMeta"];
+	NSDictionary *m = all [gameDir.lastPathComponent];
+	return [m isKindOfClass: NSDictionary.class] ? m : @{};
+}
+static void
+SetGameMeta (NSString *gameDir, NSString *key, id value)
+{
+	NSMutableDictionary *all = [[NSUserDefaults.standardUserDefaults dictionaryForKey: @"gameMeta"] mutableCopy] ?: [NSMutableDictionary new];
+	NSMutableDictionary *m = [GameMeta (gameDir) mutableCopy];
+	if (value)
+		m [key] = value;
+	else
+		[m removeObjectForKey: key];
+	if (m.count)
+		all [gameDir.lastPathComponent] = m;
+	else
+		[all removeObjectForKey: gameDir.lastPathComponent];
+	[NSUserDefaults.standardUserDefaults setObject: all forKey: @"gameMeta"];
+}
+static void
+ForgetGame (NSString *gameDir)
+{
+	NSMutableDictionary *all = [[NSUserDefaults.standardUserDefaults dictionaryForKey: @"gameMeta"] mutableCopy];
+	[all removeObjectForKey: gameDir.lastPathComponent];
+	if (all)
+		[NSUserDefaults.standardUserDefaults setObject: all forKey: @"gameMeta"];
+	[NSFileManager.defaultManager removeItemAtPath: IconPath (gameDir) error: nil];
+}
+
+static NSCache<NSString *, UIImage *> *g_icons;
+static UIImage *
+GameIcon (NSString *gameDir)
+{
+	NSString *p = IconPath (gameDir);
+	NSDictionary *at = [NSFileManager.defaultManager attributesOfItemAtPath: p error: nil];
+	if (!at)
+		return nil;
+	if (!g_icons)
+		g_icons = [NSCache new];
+	NSString *key = [NSString stringWithFormat: @"%@|%@", p, at.fileModificationDate];
+	UIImage *img = [g_icons objectForKey: key];
+	if (!img && (img = [UIImage imageWithContentsOfFile: p]))
+		[g_icons setObject: img forKey: key];
+	return img;
+}
+
+// center square of the picture, 512 px, as the game's icon
+static BOOL
+SaveGameIcon (UIImage *src, NSString *gameDir)
+{
+	if (!src || src.size.width < 1 || src.size.height < 1)
+		return NO;
+	const CGFloat n = 512;
+	UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+	fmt.scale = 1;
+	fmt.opaque = YES;
+	UIImage *out = [[[UIGraphicsImageRenderer alloc] initWithSize: CGSizeMake (n, n) format: fmt] imageWithActions: ^(UIGraphicsImageRendererContext *ctx) {
+		CGFloat k = MAX (n / src.size.width, n / src.size.height);
+		CGSize s = CGSizeMake (src.size.width * k, src.size.height * k);
+		[src drawInRect: CGRectMake ((n - s.width) / 2, (n - s.height) / 2, s.width, s.height)];
+	}];
+	[NSFileManager.defaultManager createDirectoryAtPath: IconsDir () withIntermediateDirectories: YES attributes: nil error: nil];
+	return [UIImagePNGRepresentation (out) writeToFile: IconPath (gameDir) atomically: YES];
+}
+
+// the orientation a game's touch layout asks for (Saves/<game>/forge-layout.json, written by the in-game menu)
+static NSString *
+GameOrientation (NSString *gameDir)
+{
+	NSString *p = [[[ForgeDir () stringByAppendingPathComponent: @"Saves"] stringByAppendingPathComponent: gameDir.lastPathComponent]
+	    stringByAppendingPathComponent: @"forge-layout.json"];
+	NSData *j = [NSData dataWithContentsOfFile: p];
+	NSDictionary *d = j ? [NSJSONSerialization JSONObjectWithData: j options: 0 error: nil] : nil;
+	NSString *o = [d isKindOfClass: NSDictionary.class] ? d [@"orientation"] : nil;
+	return [o isKindOfClass: NSString.class] && o.length ? o : @"landscape";
+}
 
 static UIFont *
 Font (CGFloat size, UIFontWeight w)
@@ -79,7 +213,7 @@ PillButton (NSString *title, NSString *symbol, BOOL primary)
 	UIButtonConfiguration *c = primary ? [UIButtonConfiguration filledButtonConfiguration] : [UIButtonConfiguration grayButtonConfiguration];
 	c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
 	c.baseBackgroundColor = primary ? Accent () : Surface2 ();
-	c.baseForegroundColor = Ink ();
+	c.baseForegroundColor = primary ? OnAccent () : Ink ();
 	c.image = symbol ? Sym (symbol, 13, UIFontWeightBold) : nil;
 	c.imagePadding = 7;
 	c.contentInsets = NSDirectionalEdgeInsetsMake (10, 16, 10, 18);
@@ -135,9 +269,9 @@ SetPillTitle (UIButton *b, NSString *title, NSString *symbol)
 @property (nonatomic, strong) UIView *art;
 @property (nonatomic, strong) CAGradientLayer *grad;
 @property (nonatomic, strong) UILabel *mono, *title, *sub;
-@property (nonatomic, strong) UIImageView *glyph;
+@property (nonatomic, strong) UIImageView *glyph, *icon;
 @property (nonatomic, strong) RFChip *chip;
-- (void)setName: (NSString *)name seed: (NSString *)seed zip: (BOOL)zip;
+- (void)setName: (NSString *)name seed: (NSString *)seed zip: (BOOL)zip icon: (UIImage *)icon;
 @end
 @implementation RFCard
 - (instancetype)initWithFrame: (CGRect)f
@@ -162,6 +296,9 @@ SetPillTitle (UIButton *b, NSString *title, NSString *symbol)
 		_glyph = [UIImageView new];
 		_glyph.tintColor = [UIColor colorWithWhite: 1 alpha: 0.75];
 		_glyph.contentMode = UIViewContentModeCenter;
+		_icon = [UIImageView new];
+		_icon.contentMode = UIViewContentModeScaleAspectFill;
+		_icon.clipsToBounds = YES;
 		_title = [UILabel new];
 		_title.font = Font (15, UIFontWeightSemibold);
 		_title.textColor = Ink ();
@@ -173,15 +310,19 @@ SetPillTitle (UIButton *b, NSString *title, NSString *symbol)
 			v.translatesAutoresizingMaskIntoConstraints = NO;
 			[cv addSubview: v];
 		}
-		for (UIView *v in @[ _mono, _glyph ]) {
+		for (UIView *v in @[ _icon, _mono, _glyph ]) {
 			v.translatesAutoresizingMaskIntoConstraints = NO;
 			[_art addSubview: v];
 		}
 		[NSLayoutConstraint activateConstraints: @[
+			[_icon.topAnchor constraintEqualToAnchor: _art.topAnchor],
+			[_icon.bottomAnchor constraintEqualToAnchor: _art.bottomAnchor],
+			[_icon.leadingAnchor constraintEqualToAnchor: _art.leadingAnchor],
+			[_icon.trailingAnchor constraintEqualToAnchor: _art.trailingAnchor],
 			[_art.topAnchor constraintEqualToAnchor: cv.topAnchor],
 			[_art.leadingAnchor constraintEqualToAnchor: cv.leadingAnchor],
 			[_art.trailingAnchor constraintEqualToAnchor: cv.trailingAnchor],
-			[_art.heightAnchor constraintEqualToAnchor: cv.heightAnchor multiplier: 0.54],
+			[_art.heightAnchor constraintEqualToAnchor: cv.heightAnchor multiplier: 0.58],
 			[_mono.centerXAnchor constraintEqualToAnchor: _art.centerXAnchor],
 			[_mono.centerYAnchor constraintEqualToAnchor: _art.centerYAnchor],
 			[_glyph.centerXAnchor constraintEqualToAnchor: _art.centerXAnchor],
@@ -215,29 +356,34 @@ SetPillTitle (UIButton *b, NSString *title, NSString *symbol)
 	[super setHighlighted: h];
 	[UIView animateWithDuration: 0.15 animations: ^{ self.contentView.transform = h ? CGAffineTransformMakeScale (0.97, 0.97) : CGAffineTransformIdentity; }];
 }
-- (void)setName: (NSString *)name seed: (NSString *)seed zip: (BOOL)zip
+- (void)setName: (NSString *)name seed: (NSString *)seed zip: (BOOL)zip icon: (UIImage *)icon
 {
 	_title.text = name;
-	// dark gradient, hue from the name, kept in the blue..violet..magenta band
+	// gradient, hue from the name, kept in the theme's band
 	uint32_t h = 2166136261u;
 	for (NSUInteger i = 0; i < seed.length; i++)
 		h = (h ^ [seed characterAtIndex: i]) * 16777619u;
-	CGFloat hue = 0.62 + (h % 1000) / 1000.0 * 0.26;
+	const RFTheme &th = T ();
+	CGFloat hue = fmod (th.hue0 + (h % 1000) / 1000.0 * th.hueSpan, 1);
+	_icon.image = icon;
+	_icon.hidden = icon == nil;
 	if (zip) {
-		_grad.colors = @[ (id) Surface2 ().CGColor, (id) RGB (0x0B0B0F, 1).CGColor ];
+		_grad.colors = @[ (id) Surface2 ().CGColor, (id) (th.light ? RGB (0xDCDCE4, 1) : RGB (0x0B0B0F, 1)).CGColor ];
 		_glyph.image = Sym (@"doc.zipper", 30, UIFontWeightMedium);
+		_glyph.tintColor = th.light ? Dim () : [UIColor colorWithWhite: 1 alpha: 0.75];
 		_glyph.hidden = NO;
 		_mono.hidden = YES;
 	} else {
-		_grad.colors = @[ (id) [UIColor colorWithHue: hue saturation: 0.62 brightness: 0.36 alpha: 1].CGColor,
-			              (id) [UIColor colorWithHue: fmod (hue + 0.07, 1) saturation: 0.75 brightness: 0.10 alpha: 1].CGColor ];
+		CGFloat b0 = th.light ? 0.78 : 0.36, b1 = th.light ? 0.52 : 0.10;
+		_grad.colors = @[ (id) [UIColor colorWithHue: hue saturation: th.sat brightness: b0 alpha: 1].CGColor,
+			              (id) [UIColor colorWithHue: fmod (hue + 0.07, 1) saturation: MIN (1, th.sat * 1.2) brightness: b1 alpha: 1].CGColor ];
 		NSMutableString *ini = [NSMutableString new];
 		for (NSString *w in [name componentsSeparatedByCharactersInSet: [NSCharacterSet characterSetWithCharactersInString: @" _-."]]) {
 			if (w.length && ini.length < 2)
 				[ini appendString: [w substringToIndex: 1].uppercaseString];
 		}
 		_mono.text = ini.length ? ini : @"?";
-		_mono.hidden = NO;
+		_mono.hidden = icon != nil;
 		_glyph.hidden = YES;
 	}
 }
@@ -523,40 +669,43 @@ GitHubRequest (NSString *url, NSString *accept)
 - (void)installZip: (NSString *)zip line: (NSString *)line deleteAfter: (BOOL)del;
 @end
 
-// The importer (ForgeConvert.dll + deps), published as forge-convert.zip next to the engines: fetched whenever the
-// asset changed, so converter fixes need no engine rebuild. Stamp = the asset's updated_at.
+// Parts that update on their own, published next to the engines and fetched whenever the asset changed (stamp =
+// the asset's updated_at + size), so fixes need no engine rebuild:
+//   forge-convert.zip -> Forge/Convert (the importer: ForgeConvert.dll + deps)
+//   forge-touch.zip   -> Forge/Touch   (the in-game touch layer: ForgeTouch-ns20.dll for 2019-2021 engines,
+//                                       ForgeTouch-ns21.dll for 2022+; copied into the game at Play)
 static void
-UpdateConverter (NSDictionary *asset, NSURLSession *session)
+UpdateComponent (NSDictionary *asset, NSURLSession *session, NSString *name, NSString *mustHave)
 {
 	NSFileManager *fm = NSFileManager.defaultManager;
-	NSString *dir = [ForgeDir () stringByAppendingPathComponent: @"Convert"];
+	NSString *dir = [ForgeDir () stringByAppendingPathComponent: name];
 	NSString *stampFile = [dir stringByAppendingPathComponent: @"stamp.txt"];
 	NSString *stamp = [NSString stringWithFormat: @"%@ %@", asset [@"updated_at"], asset [@"size"]];
 	NSString *have = [NSString stringWithContentsOfFile: stampFile encoding: NSUTF8StringEncoding error: nil];
-	if ([have isEqualToString: stamp] && [fm fileExistsAtPath: [dir stringByAppendingPathComponent: @"ForgeConvert.dll"]])
+	if ([have isEqualToString: stamp] && [fm fileExistsAtPath: [dir stringByAppendingPathComponent: mustHave]])
 		return;
 	NSMutableURLRequest *r = Token () ? GitHubRequest (asset [@"url"], @"application/octet-stream")
 	                                  : GitHubRequest (asset [@"browser_download_url"], @"application/octet-stream");
 	NSURLSessionDownloadTask *t = [session downloadTaskWithRequest: r completionHandler: ^(NSURL *loc, NSURLResponse *resp, NSError *error) {
 		NSInteger code = [resp isKindOfClass: NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *) resp).statusCode : 0;
 		if (!loc || code != 200) {
-			forge_import_log ("converter update: download failed (HTTP %ld)", (long) code);
+			forge_import_log ("%s update: download failed (HTTP %ld)", name.UTF8String, (long) code);
 			return;
 		}
-		NSString *tmp = [ForgeDir () stringByAppendingPathComponent: @".convert-new"];
+		NSString *tmp = [ForgeDir () stringByAppendingPathComponent: [@".new-" stringByAppendingString: name]];
 		[fm removeItemAtPath: tmp error: nil];
 		[fm createDirectoryAtPath: tmp withIntermediateDirectories: YES attributes: nil error: nil];
 		char msg [256] = "";
 		if (forge_unzip_ex (loc.path.fileSystemRepresentation, tmp.fileSystemRepresentation, 0, msg, sizeof (msg)) != 0 ||
-		    ![fm fileExistsAtPath: [tmp stringByAppendingPathComponent: @"ForgeConvert.dll"]]) {
-			forge_import_log ("converter update: bad zip %s", msg);
+		    ![fm fileExistsAtPath: [tmp stringByAppendingPathComponent: mustHave]]) {
+			forge_import_log ("%s update: bad zip %s", name.UTF8String, msg);
 			[fm removeItemAtPath: tmp error: nil];
 			return;
 		}
 		[stamp writeToFile: [tmp stringByAppendingPathComponent: @"stamp.txt"] atomically: YES encoding: NSUTF8StringEncoding error: nil];
 		[fm removeItemAtPath: dir error: nil];
 		[fm moveItemAtPath: tmp toPath: dir error: nil];
-		forge_import_log ("converter updated (%s)", [asset [@"updated_at"] UTF8String]);
+		forge_import_log ("%s updated (%s)", name.UTF8String, [asset [@"updated_at"] UTF8String]);
 	}];
 	[t resume];
 }
@@ -816,11 +965,17 @@ progress_cb (const char *msg, float frac)
 // ------------------------------------------------------------------ launcher screen: sidebar | Library / Engines / Settings
 @class ForgeHostDelegate;
 
-@interface ForgeLauncherVC : UIViewController <UITableViewDataSource, UITableViewDelegate, UICollectionViewDataSource, UICollectionViewDelegate, UIDocumentPickerDelegate>
+@interface ForgeLauncherVC : UIViewController <UITableViewDataSource, UITableViewDelegate, UICollectionViewDataSource, UICollectionViewDelegate, UIDocumentPickerDelegate, PHPickerViewControllerDelegate>
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) UICollectionView *grid;
 @property (nonatomic, strong) UIView *empty;
-@property (nonatomic, strong) NSArray<UIButton *> *nav;
+@property (nonatomic, strong) NSArray<UIButton *> *nav, *barNav;   // sidebar (landscape) / bottom bar (portrait)
+@property (nonatomic, strong) UIView *side, *bar;
+@property (nonatomic, strong) UILayoutGuide *content;
+@property (nonatomic, strong) NSLayoutConstraint *wideLeading, *narrowLeading, *wideBottom, *narrowBottom;
+@property (nonatomic) BOOL narrow;
+@property (nonatomic) NSInteger pickMode;                               // document picker: 0 game zip, 1 engine zip, 2 icon
+@property (nonatomic, copy) NSString *iconGame;                         // game dir the picked icon is for
 @property (nonatomic, strong) UILabel *pageTitle, *pageSub, *engineNote;
 @property (nonatomic) NSInteger tab;                                    // 0 library, 1 engines, 2 settings
 @property (nonatomic, strong) UIButton *action;
@@ -832,7 +987,7 @@ progress_cb (const char *msg, float frac)
 @property (nonatomic, strong) NSArray<NSString *> *missing;             // lines needed by games/zips, not installed
 @property (nonatomic, copy) NSString *catalogNote;
 @property (nonatomic, copy) NSString *highlightLine;
-@property (nonatomic) BOOL busy, pickingEngine;
+@property (nonatomic) BOOL busy;
 @property (nonatomic, weak) ForgeHostDelegate *app;
 @end
 
@@ -840,6 +995,7 @@ progress_cb (const char *msg, float frac)
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) NSDictionary *launchOptions;
 - (void)play: (NSDictionary *)game from: (ForgeLauncherVC *)vc;
+- (void)rebuildUI: (NSInteger)tab;
 @end
 
 static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|mtime" -> unity version
@@ -909,20 +1065,65 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	return side;
 }
 
+// portrait: the three sections as a bottom tab bar
+- (UIView *)bottomBar
+{
+	UIView *bar = [UIView new];
+	bar.backgroundColor = Surface ();
+	UIView *hair = [UIView new];
+	hair.backgroundColor = Stroke ();
+	UIStackView *stack = [UIStackView new];
+	stack.axis = UILayoutConstraintAxisHorizontal;
+	stack.distribution = UIStackViewDistributionFillEqually;
+	NSMutableArray *nav = [NSMutableArray new];
+	NSArray *items = @[ @[ @"Library", @"square.grid.2x2.fill" ], @[ @"Engines", @"cpu" ], @[ @"Settings", @"gearshape.fill" ] ];
+	for (NSUInteger i = 0; i < items.count; i++) {
+		UIButtonConfiguration *c = [UIButtonConfiguration plainButtonConfiguration];
+		c.image = Sym (items [i] [1], 18, UIFontWeightSemibold);
+		c.imagePlacement = NSDirectionalRectEdgeTop;
+		c.imagePadding = 4;
+		c.contentInsets = NSDirectionalEdgeInsetsMake (8, 4, 6, 4);
+		UIButton *b = [UIButton buttonWithConfiguration: c primaryAction: nil];
+		b.tag = (NSInteger) i;
+		[b addTarget: self action: @selector (tapNav:) forControlEvents: UIControlEventTouchUpInside];
+		[stack addArrangedSubview: b];
+		[nav addObject: b];
+	}
+	_barNav = nav;
+	for (UIView *v in @[ hair, stack ]) {
+		v.translatesAutoresizingMaskIntoConstraints = NO;
+		[bar addSubview: v];
+	}
+	[NSLayoutConstraint activateConstraints: @[
+		[hair.topAnchor constraintEqualToAnchor: bar.topAnchor],
+		[hair.leadingAnchor constraintEqualToAnchor: bar.leadingAnchor],
+		[hair.trailingAnchor constraintEqualToAnchor: bar.trailingAnchor],
+		[hair.heightAnchor constraintEqualToConstant: 1],
+		[stack.topAnchor constraintEqualToAnchor: bar.topAnchor constant: 2],
+		[stack.leadingAnchor constraintEqualToAnchor: bar.safeAreaLayoutGuide.leadingAnchor],
+		[stack.trailingAnchor constraintEqualToAnchor: bar.safeAreaLayoutGuide.trailingAnchor],
+		[stack.bottomAnchor constraintEqualToAnchor: bar.safeAreaLayoutGuide.bottomAnchor],
+		[stack.heightAnchor constraintEqualToConstant: 56],
+	]];
+	return bar;
+}
+
 - (UICollectionViewLayout *)gridLayout
 {
 	__weak ForgeLauncherVC *me = self;
 	UICollectionViewCompositionalLayout *L = [[UICollectionViewCompositionalLayout alloc] initWithSectionProvider:
 	    ^NSCollectionLayoutSection *(NSInteger s, id<NSCollectionLayoutEnvironment> env) {
 		    CGFloat w = env.container.effectiveContentSize.width;
-		    NSInteger cols = MAX (2, (NSInteger) floor ((w - 34) / 196));
+		    CGFloat base = Pref (@"cardSize") == 1 ? 160 : Pref (@"cardSize") == 2 ? 250 : 196;   // 0 = medium (default)
+		    NSInteger cols = MAX (2, (NSInteger) floor ((w - 34) / base));
+		    CGFloat cellH = MIN (base, (w - 34) / cols) + 30;
 		    NSCollectionLayoutItem *it = [NSCollectionLayoutItem itemWithLayoutSize:
 		        [NSCollectionLayoutSize sizeWithWidthDimension: [NSCollectionLayoutDimension fractionalWidthDimension: 1.0 / cols]
 		                                       heightDimension: [NSCollectionLayoutDimension fractionalHeightDimension: 1]]];
 		    it.contentInsets = NSDirectionalEdgeInsetsMake (7, 7, 7, 7);
 		    NSCollectionLayoutGroup *grp = [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:
 		        [NSCollectionLayoutSize sizeWithWidthDimension: [NSCollectionLayoutDimension fractionalWidthDimension: 1]
-		                                       heightDimension: [NSCollectionLayoutDimension absoluteDimension: 196]]
+		                                       heightDimension: [NSCollectionLayoutDimension absoluteDimension: cellH]]
 		                                                                     subitem: it count: cols];
 		    NSCollectionLayoutSection *sec = [NSCollectionLayoutSection sectionWithGroup: grp];
 		    BOOL any = s == 0 ? me.games.count > 0 : me.zips.count > 0;
@@ -979,7 +1180,10 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	[super viewDidLoad];
 	self.view.backgroundColor = BG ();
 	self.view.tintColor = Accent ();
-	UIView *side = [self sidebar];
+	UIView *side = _side = [self sidebar];
+	_bar = [self bottomBar];
+	_content = [UILayoutGuide new];
+	[self.view addLayoutGuide: _content];
 	_pageTitle = [UILabel new];
 	_pageTitle.font = Font (30, UIFontWeightBold);
 	_pageTitle.textColor = Ink ();
@@ -1003,36 +1207,47 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	_table.separatorColor = Stroke ();
 	_table.rowHeight = UITableViewAutomaticDimension;
 	_table.estimatedRowHeight = 64;
-	for (UIView *v in @[ side, _pageTitle, _pageSub, _action, _grid, _empty, _table ]) {
+	for (UIView *v in @[ side, _bar, _pageTitle, _pageSub, _action, _grid, _empty, _table ]) {
 		v.translatesAutoresizingMaskIntoConstraints = NO;
 		[self.view addSubview: v];
 	}
 	UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+	// landscape: sidebar | content. portrait: content over the bottom bar (see -applyNarrow:)
+	_wideLeading = [_content.leadingAnchor constraintEqualToAnchor: side.trailingAnchor];
+	_narrowLeading = [_content.leadingAnchor constraintEqualToAnchor: g.leadingAnchor constant: -8];
+	_wideBottom = [_content.bottomAnchor constraintEqualToAnchor: self.view.bottomAnchor];
+	_narrowBottom = [_content.bottomAnchor constraintEqualToAnchor: _bar.topAnchor];
 	[NSLayoutConstraint activateConstraints: @[
+		[_content.topAnchor constraintEqualToAnchor: g.topAnchor],
+		[_content.trailingAnchor constraintEqualToAnchor: g.trailingAnchor],
+		[_bar.leadingAnchor constraintEqualToAnchor: self.view.leadingAnchor],
+		[_bar.trailingAnchor constraintEqualToAnchor: self.view.trailingAnchor],
+		[_bar.bottomAnchor constraintEqualToAnchor: self.view.bottomAnchor],
 		[side.topAnchor constraintEqualToAnchor: self.view.topAnchor],
 		[side.bottomAnchor constraintEqualToAnchor: self.view.bottomAnchor],
 		[side.leadingAnchor constraintEqualToAnchor: self.view.leadingAnchor],
 		[side.trailingAnchor constraintEqualToAnchor: g.leadingAnchor constant: 214],
-		[_pageTitle.topAnchor constraintEqualToAnchor: g.topAnchor constant: 18],
-		[_pageTitle.leadingAnchor constraintEqualToAnchor: side.trailingAnchor constant: 28],
+		[_pageTitle.topAnchor constraintEqualToAnchor: _content.topAnchor constant: 18],
+		[_pageTitle.leadingAnchor constraintEqualToAnchor: _content.leadingAnchor constant: 28],
 		[_pageSub.topAnchor constraintEqualToAnchor: _pageTitle.bottomAnchor constant: 1],
 		[_pageSub.leadingAnchor constraintEqualToAnchor: _pageTitle.leadingAnchor],
 		[_pageSub.trailingAnchor constraintLessThanOrEqualToAnchor: _action.leadingAnchor constant: -16],
 		[_action.centerYAnchor constraintEqualToAnchor: _pageTitle.bottomAnchor],
 		[_action.trailingAnchor constraintEqualToAnchor: g.trailingAnchor constant: -24],
 		[_grid.topAnchor constraintEqualToAnchor: _pageSub.bottomAnchor constant: 10],
-		[_grid.leadingAnchor constraintEqualToAnchor: side.trailingAnchor constant: 4],
+		[_grid.leadingAnchor constraintEqualToAnchor: _content.leadingAnchor constant: 4],
 		[_grid.trailingAnchor constraintEqualToAnchor: g.trailingAnchor constant: -6],
-		[_grid.bottomAnchor constraintEqualToAnchor: self.view.bottomAnchor],
+		[_grid.bottomAnchor constraintEqualToAnchor: _content.bottomAnchor],
 		[_empty.topAnchor constraintEqualToAnchor: _grid.topAnchor],
 		[_empty.leadingAnchor constraintEqualToAnchor: _grid.leadingAnchor],
 		[_empty.trailingAnchor constraintEqualToAnchor: _grid.trailingAnchor],
-		[_empty.bottomAnchor constraintEqualToAnchor: g.bottomAnchor],
+		[_empty.bottomAnchor constraintEqualToAnchor: _content.bottomAnchor],
 		[_table.topAnchor constraintEqualToAnchor: _pageSub.bottomAnchor constant: 4],
-		[_table.leadingAnchor constraintEqualToAnchor: side.trailingAnchor constant: 8],
+		[_table.leadingAnchor constraintEqualToAnchor: _content.leadingAnchor constant: 8],
 		[_table.trailingAnchor constraintEqualToAnchor: g.trailingAnchor constant: -8],
-		[_table.bottomAnchor constraintEqualToAnchor: self.view.bottomAnchor],
+		[_table.bottomAnchor constraintEqualToAnchor: _content.bottomAnchor],
 	]];
+	[self applyNarrow: self.view.bounds.size.width < self.view.bounds.size.height];
 	__weak ForgeLauncherVC *me = self;
 	ForgeDownloads *dl = ForgeDownloads.shared;
 	dl.changed = ^{ [me.table reloadData]; };
@@ -1056,7 +1271,50 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	[self reload];
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return LauncherMask (); }
+- (BOOL)shouldAutorotate { return YES; }
+
+- (void)applyNarrow: (BOOL)n
+{
+	_narrow = n;
+	_side.hidden = n;
+	_bar.hidden = !n;
+	_wideLeading.active = NO;
+	_narrowLeading.active = NO;
+	_wideBottom.active = NO;
+	_narrowBottom.active = NO;
+	(n ? _narrowLeading : _wideLeading).active = YES;
+	(n ? _narrowBottom : _wideBottom).active = YES;
+	_pageTitle.font = Font (n ? 26 : 30, UIFontWeightBold);
+	[_grid.collectionViewLayout invalidateLayout];
+}
+- (void)viewWillLayoutSubviews
+{
+	[super viewWillLayoutSubviews];
+	BOOL n = self.view.bounds.size.width < self.view.bounds.size.height;
+	if (n != _narrow)
+		[self applyNarrow: n];
+}
+- (void)viewWillTransitionToSize: (CGSize)size withTransitionCoordinator: (id<UIViewControllerTransitionCoordinator>)co
+{
+	[super viewWillTransitionToSize: size withTransitionCoordinator: co];
+	[co animateAlongsideTransition: ^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+		[self applyNarrow: size.width < size.height];
+		[self.view layoutIfNeeded];
+	} completion: nil];
+}
+// after the orientation preference changed: rotate now if the current orientation is no longer allowed
+- (void)orientationChanged
+{
+	if (@available (iOS 16.0, *)) {
+		[self setNeedsUpdateOfSupportedInterfaceOrientations];
+		UIWindowScene *scene = self.view.window.windowScene;
+		if (scene)
+			[scene requestGeometryUpdateWithPreferences: [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations: LauncherMask ()]
+			                               errorHandler: nil];
+	} else
+		[UIViewController attemptRotationToDeviceOrientation];
+}
 
 - (void)tapNav: (UIButton *)b
 {
@@ -1089,6 +1347,14 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		c.background.backgroundColor = on ? Surface2 () : UIColor.clearColor;
 		b.configuration = c;
 	}
+	for (UIButton *b in _barNav) {
+		BOOL on = b.tag == _tab;
+		UIButtonConfiguration *c = b.configuration;
+		c.baseForegroundColor = on ? Accent () : Dim ();
+		c.attributedTitle = [[NSAttributedString alloc] initWithString: @[ @"Library", @"Engines", @"Settings" ] [b.tag]
+		    attributes: @{ NSFontAttributeName: Font (11, UIFontWeightSemibold), NSForegroundColorAttributeName: on ? Accent () : Dim () }];
+		b.configuration = c;
+	}
 	NSUInteger ready = 0;
 	for (NSDictionary *g in _games)
 		if ([g [@"status"] isEqualToString: @"ready"])
@@ -1107,7 +1373,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		SetPillTitle (_action, @"Refresh", @"arrow.clockwise");
 	} else {
 		_pageTitle.text = @"Settings";
-		_pageSub.text = @"Engine source, token and app";
+		_pageSub.text = @"Appearance, engine source and app";
 	}
 	_action.hidden = _tab == 2;
 	_grid.hidden = _tab != 0;
@@ -1133,12 +1399,26 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		NSDictionary *info = j ? [NSJSONSerialization JSONObjectWithData: j options: 0 error: nil] : nil;
 		NSMutableDictionary *e = [NSMutableDictionary dictionaryWithDictionary: [info isKindOfClass: NSDictionary.class] ? info : @{}];
 		e [@"dir"] = dir;
-		if (!e [@"name"])
+		if (![e [@"name"] isKindOfClass: NSString.class])
 			e [@"name"] = d;
+		e [@"origName"] = e [@"name"];
+		NSDictionary *meta = GameMeta (dir);
+		if ([meta [@"name"] isKindOfClass: NSString.class] && [meta [@"name"] length])
+			e [@"name"] = meta [@"name"];
+		e [@"played"] = [meta [@"played"] isKindOfClass: NSNumber.class] ? meta [@"played"] : @0;
 		if ([e [@"unity"] isKindOfClass: NSString.class] && NeededLine (e [@"unity"]) && !EngineForUnity (e [@"unity"]))
 			[missing addObject: NeededLine (e [@"unity"])];
 		[games addObject: e];
 	}
+	BOOL byName = Pref (@"sort") == 1;
+	[games sortUsingComparator: ^NSComparisonResult (NSDictionary *a, NSDictionary *b) {
+		if (!byName) {
+			NSComparisonResult r = [b [@"played"] compare: a [@"played"]];   // most recently played first
+			if (r != NSOrderedSame)
+				return r;
+		}
+		return [a [@"name"] localizedCaseInsensitiveCompare: b [@"name"]];
+	}];
 	_games = games;
 	if (!g_zip_versions)
 		g_zip_versions = [NSMutableDictionary new];
@@ -1190,7 +1470,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	if (ip.section == 0) {
 		NSDictionary *g = _games [ip.item];
 		NSString *unity = [g [@"unity"] isKindOfClass: NSString.class] ? g [@"unity"] : nil;
-		[c setName: g [@"name"] seed: g [@"name"] zip: NO];
+		[c setName: g [@"name"] seed: g [@"origName"] zip: NO icon: GameIcon (g [@"dir"])];
 		NSMutableString *sub = [NSMutableString stringWithFormat: @"Unity %@", unity ?: @"?"];
 		if ([g [@"problems"] intValue] > 0)
 			[sub appendFormat: @" · %d warnings", [g [@"problems"] intValue]];
@@ -1205,7 +1485,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	} else {
 		NSDictionary *z = _zips [ip.item];
 		NSString *v = z [@"unity"];
-		[c setName: [z [@"name"] stringByDeletingPathExtension] seed: z [@"name"] zip: YES];
+		[c setName: [z [@"name"] stringByDeletingPathExtension] seed: z [@"name"] zip: YES icon: nil];
 		c.sub.text = v.length ? [NSString stringWithFormat: @"Unity %@", v] : @"Unity version unknown";
 		if (v.length && !EngineForUnity (v))
 			[c.chip setText: [NSString stringWithFormat: @"NEEDS %@", NeededLine (v)] color: Warn ()];
@@ -1225,18 +1505,146 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		return;
 	}
 	NSDictionary *g = _games [ip.item];
-	UIAlertController *a = [UIAlertController alertControllerWithTitle: g [@"name"] message: g [@"note"] preferredStyle: UIAlertControllerStyleActionSheet];
-	if ([g [@"status"] isEqualToString: @"ready"])
-		[a addAction: [UIAlertAction actionWithTitle: @"Play" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) { [self.app play: g from: self]; }]];
-	[a addAction: [UIAlertAction actionWithTitle: @"Re-convert" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) { [self reconvert: g]; }]];
-	[a addAction: [UIAlertAction actionWithTitle: @"Delete" style: UIAlertActionStyleDestructive handler: ^(UIAlertAction *x) {
-		[NSFileManager.defaultManager removeItemAtPath: g [@"dir"] error: nil];
-		[self reload];
-	}]];
+	NSMutableString *msg = [NSMutableString stringWithFormat: @"Unity %@", g [@"unity"] ?: @"?"];
+	if (![g [@"name"] isEqualToString: g [@"origName"]])
+		[msg appendFormat: @" · %@", g [@"origName"]];
+	if ([g [@"note"] isKindOfClass: NSString.class] && [g [@"note"] length])
+		[msg appendFormat: @"\n%@", g [@"note"]];
+	UIAlertController *a = [UIAlertController alertControllerWithTitle: g [@"name"] message: msg preferredStyle: UIAlertControllerStyleActionSheet];
+	for (NSArray *act in [self gameActions: g src: src])
+		[a addAction: [UIAlertAction actionWithTitle: act [0] style: [act [2] boolValue] ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault
+		                                     handler: ^(UIAlertAction *x) { ((void (^) (void)) act [3]) (); }]];
 	[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
 	a.view.tintColor = Accent ();
 	a.popoverPresentationController.sourceView = src;
 	a.popoverPresentationController.sourceRect = src.bounds;
+	[self presentViewController: a animated: YES completion: nil];
+}
+
+// what can be done with a game: @[ title, SF symbol, destructive, block ]
+- (NSArray<NSArray *> *)gameActions: (NSDictionary *)g src: (UIView *)src
+{
+	NSMutableArray *r = [NSMutableArray new];
+	__weak ForgeLauncherVC *me = self;
+	if ([g [@"status"] isEqualToString: @"ready"])
+		[r addObject: @[ @"Play", @"play.fill", @NO, [^{ [me.app play: g from: me]; } copy] ]];
+	[r addObject: @[ @"Rename", @"pencil", @NO, [^{ [me renameGame: g]; } copy] ]];
+	[r addObject: @[ @"Change icon", @"photo", @NO, [^{ [me chooseIcon: g src: src]; } copy] ]];
+	[r addObject: @[ @"Re-convert", @"arrow.triangle.2.circlepath", @NO, [^{ [me reconvert: g]; } copy] ]];
+	[r addObject: @[ @"Delete", @"trash", @YES, [^{ [me confirmDelete: g]; } copy] ]];
+	return r;
+}
+
+// long press on a card
+- (UIContextMenuConfiguration *)collectionView: (UICollectionView *)cv contextMenuConfigurationForItemAtIndexPath: (NSIndexPath *)ip point: (CGPoint)pt
+{
+	if (ip.section != 0 || _busy || ip.item >= (NSInteger) _games.count)
+		return nil;
+	NSDictionary *g = _games [ip.item];
+	UIView *src = [cv cellForItemAtIndexPath: ip];
+	__weak ForgeLauncherVC *me = self;
+	return [UIContextMenuConfiguration configurationWithIdentifier: nil previewProvider: nil actionProvider: ^UIMenu *(NSArray<UIMenuElement *> *s) {
+		NSMutableArray *items = [NSMutableArray new];
+		for (NSArray *act in [me gameActions: g src: src]) {
+			UIAction *x = [UIAction actionWithTitle: act [0] image: [UIImage systemImageNamed: act [1]] identifier: nil handler: ^(UIAction *y) {
+				// let the menu finish dismissing before presenting anything
+				dispatch_async (dispatch_get_main_queue (), ^{ ((void (^) (void)) act [3]) (); });
+			}];
+			if ([act [2] boolValue])
+				x.attributes = UIMenuElementAttributesDestructive;
+			[items addObject: x];
+		}
+		return [UIMenu menuWithTitle: g [@"name"] children: items];
+	}];
+}
+
+- (void)renameGame: (NSDictionary *)g
+{
+	UIAlertController *a = [UIAlertController alertControllerWithTitle: @"Rename" message: [NSString stringWithFormat: @"Shown in your library only. Empty = “%@”.", g [@"origName"]]
+	                                                    preferredStyle: UIAlertControllerStyleAlert];
+	[a addTextFieldWithConfigurationHandler: ^(UITextField *f) {
+		f.text = g [@"name"];
+		f.placeholder = g [@"origName"];
+		f.clearButtonMode = UITextFieldViewModeAlways;
+		f.autocapitalizationType = UITextAutocapitalizationTypeWords;
+	}];
+	[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+	[a addAction: [UIAlertAction actionWithTitle: @"Save" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
+		NSString *v = [a.textFields.firstObject.text stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
+		SetGameMeta (g [@"dir"], @"name", v.length && ![v isEqualToString: g [@"origName"]] ? v : nil);
+		[self reload];
+	}]];
+	a.preferredAction = a.actions.lastObject;
+	a.view.tintColor = Accent ();
+	[self presentViewController: a animated: YES completion: nil];
+}
+
+- (void)chooseIcon: (NSDictionary *)g src: (UIView *)src
+{
+	UIAlertController *a = [UIAlertController alertControllerWithTitle: @"Icon" message: g [@"name"] preferredStyle: UIAlertControllerStyleActionSheet];
+	[a addAction: [UIAlertAction actionWithTitle: @"Choose from Photos" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
+		self.iconGame = g [@"dir"];
+		PHPickerConfiguration *cfg = [PHPickerConfiguration new];
+		cfg.filter = [PHPickerFilter imagesFilter];
+		cfg.selectionLimit = 1;
+		PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration: cfg];
+		p.delegate = self;
+		[self presentViewController: p animated: YES completion: nil];
+	}]];
+	[a addAction: [UIAlertAction actionWithTitle: @"Choose from Files" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
+		self.iconGame = g [@"dir"];
+		self.pickMode = 2;
+		UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes: @[ @"public.image" ] inMode: UIDocumentPickerModeImport];
+		p.delegate = self;
+		[self presentViewController: p animated: YES completion: nil];
+	}]];
+	if (GameIcon (g [@"dir"]))
+		[a addAction: [UIAlertAction actionWithTitle: @"Remove icon" style: UIAlertActionStyleDestructive handler: ^(UIAlertAction *x) {
+			[NSFileManager.defaultManager removeItemAtPath: IconPath (g [@"dir"]) error: nil];
+			[self reload];
+		}]];
+	[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+	a.view.tintColor = Accent ();
+	a.popoverPresentationController.sourceView = src ?: self.view;
+	a.popoverPresentationController.sourceRect = src ? src.bounds : CGRectMake (self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+	[self presentViewController: a animated: YES completion: nil];
+}
+
+- (void)setIcon: (UIImage *)img
+{
+	NSString *dir = _iconGame;
+	_iconGame = nil;
+	if (!dir)
+		return;
+	if (!SaveGameIcon (img, dir))
+		Alert (self, @"Icon", @"That picture could not be used.");
+	[self reload];
+}
+
+- (void)picker: (PHPickerViewController *)picker didFinishPicking: (NSArray<PHPickerResult *> *)results
+{
+	[picker dismissViewControllerAnimated: YES completion: nil];
+	NSItemProvider *ip = results.firstObject.itemProvider;
+	if (![ip canLoadObjectOfClass: UIImage.class]) {
+		_iconGame = nil;
+		return;
+	}
+	[ip loadObjectOfClass: UIImage.class completionHandler: ^(id<NSItemProviderReading> obj, NSError *err) {
+		dispatch_async (dispatch_get_main_queue (), ^{ [self setIcon: [obj isKindOfClass: UIImage.class] ? (UIImage *) obj : nil]; });
+	}];
+}
+
+- (void)confirmDelete: (NSDictionary *)g
+{
+	UIAlertController *a = [UIAlertController alertControllerWithTitle: [NSString stringWithFormat: @"Delete %@?", g [@"name"]]
+	    message: @"The converted game is removed from this phone. Its saves (Forge/Saves) are kept."
+	    preferredStyle: UIAlertControllerStyleAlert];
+	[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+	[a addAction: [UIAlertAction actionWithTitle: @"Delete" style: UIAlertActionStyleDestructive handler: ^(UIAlertAction *x) {
+		[NSFileManager.defaultManager removeItemAtPath: g [@"dir"] error: nil];
+		ForgetGame (g [@"dir"]);
+		[self reload];
+	}]];
 	[self presentViewController: a animated: YES completion: nil];
 }
 
@@ -1267,7 +1675,9 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 			    for (NSDictionary *a in rel [@"assets"]) {
 				    NSString *n = a [@"name"];
 				    if ([n isEqual: @"forge-convert.zip"])
-					    UpdateConverter (a, ForgeDownloads.shared.session);
+					    UpdateComponent (a, ForgeDownloads.shared.session, @"Convert", @"ForgeConvert.dll");
+				    if ([n isEqual: @"forge-touch.zip"])
+					    UpdateComponent (a, ForgeDownloads.shared.session, @"Touch", @"ForgeTouch-ns21.dll");
 				    NSTextCheckingResult *m = [n isKindOfClass: NSString.class] ? [re firstMatchInString: n options: 0 range: NSMakeRange (0, n.length)] : nil;
 				    if (m)
 					    [cat addObject: @{ @"line": [n substringWithRange: [m rangeAtIndex: 1]], @"asset": a }];
@@ -1355,12 +1765,26 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	return r;
 }
 
-// ---- engines / settings list. Logical sections: 0 installed, 1 download (Engines tab), 2 settings (Settings tab)
-- (NSInteger)sec: (NSInteger)s { return _tab == 2 ? 2 : s; }
-- (NSInteger)numberOfSectionsInTableView: (UITableView *)t { return _tab == 0 ? 0 : _tab == 1 ? 2 : 1; }
+// ---- engines / settings list. Logical sections: 0 installed, 1 download (Engines tab), 2 appearance, 3 engine
+// source + app (Settings tab)
+- (NSInteger)sec: (NSInteger)s { return _tab == 2 ? s + 2 : s; }
+- (NSInteger)numberOfSectionsInTableView: (UITableView *)t { return _tab == 0 ? 0 : 2; }
 - (NSString *)tableView: (UITableView *)t titleForHeaderInSection: (NSInteger)s
 {
-	return @[ @"Installed", @"Available to download", @"Engine source" ] [[self sec: s]];
+	return @[ @"Installed", @"Available to download", @"Appearance", @"Engine source" ] [[self sec: s]];
+}
+static NSArray<NSString *> *OrientationNames (void) { return @[ @"Auto-rotate", @"Landscape", @"Portrait" ]; }
+static NSArray<NSString *> *CardSizeNames (void) { return @[ @"Medium", @"Small", @"Large" ]; }   // index = cardSize pref
+static NSArray<NSString *> *SortNames (void) { return @[ @"Recently played", @"Name" ]; }
+static UIView *
+Swatch (UIColor *c, CGFloat d)
+{
+	UIView *v = [[UIView alloc] initWithFrame: CGRectMake (0, 0, d, d)];
+	v.backgroundColor = c;
+	v.layer.cornerRadius = d / 2;
+	v.layer.borderWidth = 1;
+	v.layer.borderColor = Stroke ().CGColor;
+	return v;
 }
 - (NSString *)tableView: (UITableView *)t titleForFooterInSection: (NSInteger)s
 {
@@ -1369,7 +1793,11 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		return @"A game runs on the engine built for its exact Unity version when you have it, otherwise on its line's engine (2022.3.x games on the 2022.3 engine). One engine runs per session: switching engines means reopening ReForge.";
 	if (s == 1)
 		return _catalogNote;
-	return [NSString stringWithFormat: @"Engines come from the release “engines” of %@.", Source ()];
+	if (s == 2)
+		return @"In-game controls have their own menu: the ☰ button while playing (layout editor, presets, trackpad mode, orientation, FPS cap).";
+	NSString *build = NSBundle.mainBundle.infoDictionary [@"CFBundleShortVersionString"] ?: @"";
+	return [NSString stringWithFormat: @"Engines come from the release “engines” of %@.\n\nReForge %@ · %@", Source (), build,
+	                                   g_engine ? [NSString stringWithFormat: @"Unity %@ engine running", g_engine.ident] : @"no engine loaded yet"];
 }
 - (void)tableView: (UITableView *)t willDisplayHeaderView: (UIView *)v forSection: (NSInteger)s
 {
@@ -1394,7 +1822,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		return _engines.count;
 	if (s == 1)
 		return [self downloadRows].count;
-	return 4;
+	return 4;   // appearance: theme, orientation, cards, sort. source: source, token, zip, close
 }
 - (UITableViewCell *)cellWithIcon: (NSString *)icon tint: (UIColor *)tint
 {
@@ -1502,6 +1930,29 @@ Chip (NSString *t, UIColor *c)
 			c.backgroundColor = [Warn () colorWithAlphaComponent: 0.12];
 		return c;
 	}
+	if (s == 2) {
+		NSArray *rows = @[
+			@[ @"paintpalette.fill", @"Theme", [NSString stringWithUTF8String: T ().name] ],
+			@[ @"rectangle.landscape.rotate", @"Orientation", OrientationNames () [MIN (2, MAX (0, Pref (@"orientation")))] ],
+			@[ @"square.grid.3x2.fill", @"Card size", CardSizeNames () [MIN (2, MAX (0, Pref (@"cardSize")))] ],
+			@[ @"arrow.up.arrow.down", @"Sort library", SortNames () [MIN (1, MAX (0, Pref (@"sort")))] ],
+		];
+		NSArray *r = rows [ip.row];
+		UITableViewCell *c = [self cellWithIcon: r [0] tint: Accent ()];
+		c.textLabel.text = r [1];
+		c.detailTextLabel.text = r [2];
+		if (ip.row == 0) {
+			UIStackView *sw = [UIStackView new];
+			sw.spacing = 4;
+			for (int i = 0; i < kThemeCount; i++)
+				[sw addArrangedSubview: Swatch (RGB (kThemes [i].accent, 1), i == ThemeIndex () ? 16 : 10)];
+			sw.alignment = UIStackViewAlignmentCenter;
+			sw.frame = CGRectMake (0, 0, kThemeCount * 14 + 6, 20);
+			c.accessoryView = sw;
+		} else
+			c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+		return c;
+	}
 	NSArray *rows = @[
 		@[ @"shippingbox.fill", @"Engine source", Source () ],
 		@[ @"key.fill", @"GitHub token", Token () ? @"Set: tap to change or clear" : @"Not set: needed when the source repo is private" ],
@@ -1509,11 +1960,11 @@ Chip (NSString *t, UIColor *c)
 		@[ @"power", @"Close ReForge", @"To switch engines: then open ReForge again from TrollStore with JIT" ],
 	];
 	NSArray *r = rows [ip.row];
-	UITableViewCell *c = [self cellWithIcon: r [0] tint: ip.row == 3 ? RGB (0xF87171, 1) : Accent ()];
+	UITableViewCell *c = [self cellWithIcon: r [0] tint: ip.row == 3 ? Bad () : Accent ()];
 	c.textLabel.text = r [1];
 	c.detailTextLabel.text = r [2];
 	if (ip.row == 3)
-		c.textLabel.textColor = RGB (0xF87171, 1);
+		c.textLabel.textColor = Bad ();
 	else
 		c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 	return c;
@@ -1569,6 +2020,10 @@ Chip (NSString *t, UIColor *c)
 		[ForgeDownloads.shared download: cat [@"asset"] line: line];
 		return;
 	}
+	if (s == 2) {
+		[self appearanceRow: ip.row from: src];
+		return;
+	}
 	switch (ip.row) {
 	case 0: {
 		UIAlertController *a = [UIAlertController alertControllerWithTitle: @"Engine source" message: @"GitHub repo (owner/name) whose release “engines” has the engine-<line>.zip files" preferredStyle: UIAlertControllerStyleAlert];
@@ -1608,21 +2063,81 @@ Chip (NSString *t, UIColor *c)
 	}
 }
 
+// ---- appearance
+- (void)pick: (NSString *)title options: (NSArray<NSString *> *)opts current: (NSInteger)cur from: (UIView *)src done: (void (^) (NSInteger))done
+{
+	UIAlertController *a = [UIAlertController alertControllerWithTitle: title message: nil preferredStyle: UIAlertControllerStyleActionSheet];
+	for (NSUInteger i = 0; i < opts.count; i++)
+		[a addAction: [UIAlertAction actionWithTitle: i == (NSUInteger) cur ? [@"✓  " stringByAppendingString: opts [i]] : opts [i]
+		                                       style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) { done ((NSInteger) i); }]];
+	[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+	a.view.tintColor = Accent ();
+	a.popoverPresentationController.sourceView = src;
+	a.popoverPresentationController.sourceRect = src.bounds;
+	[self presentViewController: a animated: YES completion: nil];
+}
+- (void)appearanceRow: (NSInteger)row from: (UIView *)src
+{
+	__weak ForgeLauncherVC *me = self;
+	switch (row) {
+	case 0: {
+		NSMutableArray *names = [NSMutableArray new];
+		for (int i = 0; i < kThemeCount; i++)
+			[names addObject: [NSString stringWithFormat: @"%s%s", kThemes [i].name, kThemes [i].light ? " (light)" : ""]];
+		[self pick: @"Theme" options: names current: ThemeIndex () from: src done: ^(NSInteger i) {
+			if (i == ThemeIndex ())
+				return;
+			SetPref (@"theme", i);
+			[me.app rebuildUI: 2];   // every view takes its colors when it is made
+		}];
+		break;
+	}
+	case 1:
+		[self pick: @"Orientation" options: OrientationNames () current: Pref (@"orientation") from: src done: ^(NSInteger i) {
+			SetPref (@"orientation", i);
+			[me orientationChanged];
+			[me reload];
+		}];
+		break;
+	case 2:
+		[self pick: @"Card size" options: CardSizeNames () current: Pref (@"cardSize") from: src done: ^(NSInteger i) {
+			SetPref (@"cardSize", i);
+			[me reload];
+		}];
+		break;
+	default:
+		[self pick: @"Sort library" options: SortNames () current: Pref (@"sort") from: src done: ^(NSInteger i) {
+			SetPref (@"sort", i);
+			[me reload];
+		}];
+	}
+}
+
 // ---- zips
 - (void)pickZip: (BOOL)engine
 {
 	if (_busy)
 		return;
-	_pickingEngine = engine;
+	_pickMode = engine ? 1 : 0;
 	UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes: @[ @"public.zip-archive" ] inMode: UIDocumentPickerModeImport];
 	p.delegate = self;
 	[self presentViewController: p animated: YES completion: nil];
+}
+- (void)documentPickerWasCancelled: (UIDocumentPickerViewController *)c
+{
+	_pickMode = 0;
+	_iconGame = nil;
 }
 - (void)documentPicker: (UIDocumentPickerViewController *)c didPickDocumentsAtURLs: (NSArray<NSURL *> *)urls
 {
 	if (!urls.count)
 		return;
-	if (_pickingEngine)
+	if (_pickMode == 2) {
+		_pickMode = 0;
+		[self setIcon: [UIImage imageWithContentsOfFile: urls.firstObject.path]];
+		return;
+	}
+	if (_pickMode == 1)
 		[ForgeDownloads.shared installZip: urls.firstObject.path line: nil deleteAfter: YES];
 	else
 		[self importZip: urls.firstObject.path deleteAfter: YES];
@@ -1785,11 +2300,27 @@ Chip (NSString *t, UIColor *c)
 		if ([d hasPrefix: @".install-"])
 			[fm removeItemAtPath: [EnginesDir () stringByAppendingPathComponent: d] error: nil];
 	_window = [[UIWindow alloc] initWithFrame: UIScreen.mainScreen.bounds];
+	_window.overrideUserInterfaceStyle = T ().light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
 	_vc = [ForgeLauncherVC new];
 	_vc.app = self;
 	_window.rootViewController = _vc;
 	[_window makeKeyAndVisible];
 	return YES;
+}
+
+// theme changed: a fresh launcher screen picks up the new colors
+- (void)rebuildUI: (NSInteger)tab
+{
+	if (g_unity_running)
+		return;
+	ForgeLauncherVC *vc = [ForgeLauncherVC new];
+	vc.app = self;
+	vc.tab = tab;
+	_window.overrideUserInterfaceStyle = T ().light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+	[UIView transitionWithView: _window duration: 0.3 options: UIViewAnimationOptionTransitionCrossDissolve animations: ^{
+		self->_window.rootViewController = vc;
+	} completion: nil];
+	_vc = vc;
 }
 
 - (void)play: (NSDictionary *)g from: (ForgeLauncherVC *)vc
@@ -1806,13 +2337,50 @@ Chip (NSString *t, UIColor *c)
 	ForgeEngine *e = [vc engineFor: g [@"unity"] name: g [@"name"] what: @"play"];
 	if (!e)
 		return;
+	// Unity takes the screen in the orientation the phone is in: turn the launcher to the game's first
+	BOOL portraitNow = vc.view.bounds.size.width < vc.view.bounds.size.height;
+	BOOL wantPortrait = [GameOrientation (gameDir) isEqualToString: @"portrait"];
+	if (@available (iOS 16.0, *)) {
+		if (portraitNow != wantPortrait && ![GameOrientation (gameDir) isEqualToString: @"auto"]) {
+			g_force_mask = wantPortrait ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
+			[vc orientationChanged];
+			dispatch_after (dispatch_time (DISPATCH_TIME_NOW, (int64_t) (0.45 * NSEC_PER_SEC)), dispatch_get_main_queue (), ^{
+				[self launch: g engine: e from: vc];
+			});
+			return;
+		}
+	}
+	[self launch: g engine: e from: vc];
+}
+
+- (void)launch: (NSDictionary *)g engine: (ForgeEngine *)e from: (ForgeLauncherVC *)vc
+{
+	if (g_unity_running)
+		return;
+	NSString *gameDir = g [@"dir"];
+	NSString *data = [gameDir stringByAppendingPathComponent: @"Data"];
+	NSFileManager *fm = NSFileManager.defaultManager;
 	// the engine's runtime pieces (touch layer, shim) always come from the engine that runs the game
 	NSString *forge = [e.root stringByAppendingPathComponent: @"MonoRuntime/Forge"];
+	NSString *managed = [data stringByAppendingPathComponent: @"Managed"];
 	for (NSString *f in @[ @"ForgeShim.dll", @"ForgeTouch.dll" ]) {
-		NSString *dst = [[data stringByAppendingPathComponent: @"Managed"] stringByAppendingPathComponent: f];
+		NSString *dst = [managed stringByAppendingPathComponent: f];
 		[fm removeItemAtPath: dst error: nil];
 		[fm copyItemAtPath: [forge stringByAppendingPathComponent: f] toPath: dst error: nil];
 	}
+	// ...unless a newer touch layer was published on its own (forge-touch.zip): netstandard 2.1 for 2022+ engines
+	NSString *tf = [e.line integerValue] >= 2022 ? @"ns21" : @"ns20";
+	NSString *touch = [[ForgeDir () stringByAppendingPathComponent: @"Touch"] stringByAppendingPathComponent: [NSString stringWithFormat: @"ForgeTouch-%@.dll", tf]];
+	if ([fm fileExistsAtPath: touch]) {
+		NSString *dst = [managed stringByAppendingPathComponent: @"ForgeTouch.dll"];
+		[fm removeItemAtPath: dst error: nil];
+		if ([fm copyItemAtPath: touch toPath: dst error: nil])
+			forge_import_log ("touch layer: %s (updated)", touch.lastPathComponent.UTF8String);
+		else
+			[fm copyItemAtPath: [forge stringByAppendingPathComponent: @"ForgeTouch.dll"] toPath: dst error: nil];
+	}
+	SetGameMeta (gameDir, @"played", @((long long) time (NULL)));
+	setenv ("FORGE_ACCENT", AccentHex ().UTF8String, 1);   // the in-game menu uses the launcher theme's accent
 	setenv ("FORGE_DATA_ROOT", gameDir.fileSystemRepresentation, 1);
 	// PC games write next to the .exe (config.json, Logs/): relative paths go to the game's save folder
 	NSString *saves = [[ForgeDir () stringByAppendingPathComponent: @"Saves"] stringByAppendingPathComponent: gameDir.lastPathComponent];
@@ -1830,6 +2398,7 @@ Chip (NSString *t, UIColor *c)
 	if (![g_ufw appController])
 		[g_ufw setExecuteHeader: &_mh_execute_header];
 	g_unity_running = YES;
+	g_force_mask = 0;
 	[g_ufw runEmbeddedWithArgc: g_argc argv: g_argv appLaunchOpts: _launchOptions];
 	// Unity has its own window now
 	_window.hidden = YES;
@@ -1842,7 +2411,7 @@ Chip (NSString *t, UIColor *c)
 	id ac = g_unity_running ? [g_ufw appController] : nil;
 	if (ac && [ac respondsToSelector: @selector (application:supportedInterfaceOrientationsForWindow:)])
 		return [ac application: a supportedInterfaceOrientationsForWindow: w];
-	return UIInterfaceOrientationMaskLandscape;
+	return LauncherMask ();
 }
 @end
 
