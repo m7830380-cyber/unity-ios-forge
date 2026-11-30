@@ -46,7 +46,7 @@ namespace Forge.Convert
                 && Environment.GetEnvironmentVariable("FORGE_IMPORT_DOMAIN_KEPT") != "1") threads = 1;
             if (int.TryParse(Environment.GetEnvironmentVariable("FORGE_CONVERT_THREADS"), out int t) && t > 0) threads = Math.Min(t, 8);
             Trace.Open();
-            Trace.Line($"engine {targetUnity}, {threads} conversion thread(s)");
+            Trace.Line($"converter {Entry.Build}, engine {targetUnity}, {threads} conversion thread(s)");
         }
 
         public static bool IsPlayerFile(string f) => PlayerFileRe.IsMatch(f);
