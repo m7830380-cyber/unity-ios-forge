@@ -247,23 +247,20 @@ namespace ForgeTouch
             if (!headDumped && headDumpAt > 0f && Time.unscaledTime >= headDumpAt)
             {
                 headDumped = true;
-                foreach (var cam in Camera.allCameras)
-                    Debug.Log($"[Forge] cam: {cam.name} tag={cam.tag} enabled={cam.enabled} mask={cam.cullingMask} path={cam.actualRenderingPath} dtm={cam.depthTextureMode}");
-                int n = 0;
-                foreach (var r in FindObjectsOfType<Renderer>(true))
+                var mc = Camera.main;
+                if (mc != null)
+                    Debug.Log($"[Forge] mc: {mc.name} pos={mc.transform.position} parent={(mc.transform.parent != null ? mc.transform.parent.name : "null")} fov={mc.fieldOfView} near={mc.nearClipPlane}");
+                foreach (var smr in FindObjectsOfType<SkinnedMeshRenderer>(true))
                 {
-                    if (!r.gameObject.activeInHierarchy) continue;
-                    bool inFP = false;
-                    for (var t = r.transform; t != null; t = t.parent)
-                        if (t.name == "FirstPerson") { inFP = true; break; }
-                    if (inFP && r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly && r.enabled)
+                    if (!smr.gameObject.activeInHierarchy) continue;
+                    Transform fp = null;
+                    for (var t = smr.transform; t != null; t = t.parent)
+                        if (t.name == "FirstPerson") { fp = t; break; }
+                    if (fp != null && (smr.name == "REF_survivor_upperBody" || smr.name == "REF_survivor_head"))
                     {
-                        r.enabled = false;
-                        Debug.Log($"[Forge] disabled FP ShadowsOnly: {r.name}");
-                        n++;
+                        Debug.Log($"[Forge] fp-smr: {smr.name} fpPos={fp.position} bCenter={smr.bounds.center} bSize={smr.bounds.size} root={(smr.rootBone != null ? smr.rootBone.name + "@" + smr.rootBone.position : "null")} bones={(smr.bones != null ? smr.bones.Length : 0)}");
                     }
                 }
-                if (n == 0) Debug.Log("[Forge] head-probe: no FP ShadowsOnly renderers");
             }
             float dt = Time.unscaledDeltaTime;
             if (dt > 0) fpsSmooth = fpsSmooth <= 0 ? 1f / dt : Mathf.Lerp(fpsSmooth, 1f / dt, 0.05f);
