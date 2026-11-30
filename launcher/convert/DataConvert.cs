@@ -109,7 +109,7 @@ namespace Forge.Convert
                 mig = new Migrator(am, file.Metadata.UnityVersion, string.IsNullOrEmpty(targetUnity) ? file.Metadata.UnityVersion : targetUnity);
                 committed = new HashSet<long>();
                 string name = Path.GetFileName(src);
-                Trace.Line($"file {name}");
+                Trace.Line($"file {name}{Mem.Text()}");
 
                 // ---- shaders
                 var shaderInfos = file.GetAssetsOfType(AssetClassID.Shader);
@@ -121,7 +121,7 @@ namespace Forge.Convert
                     string sname = bf["m_ParsedForm"]["m_Name"].AsString;
                     progress?.Invoke($"{name}: shader {si}/{shaderInfos.Count}", -1);
                     Shader2020.Stats st;
-                    Trace.Line($"shader {sname}");
+                    Trace.Line($"shader {sname}{Mem.Text()}");
                     try { st = shaders.Convert(bf); }
                     catch (Exception e) { Problems++; Note($"shader {sname}: {e.GetType().Name}: {e.Message}"); if (Environment.GetEnvironmentVariable("FORGE_TRACE") != null) Console.Error.WriteLine(e.StackTrace); continue; }
                     if (st == null) continue;

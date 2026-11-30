@@ -246,6 +246,15 @@ namespace Forge.Convert
             var info = File.Exists(Path.Combine(gameDir, "game.json")) ? Json.Parse(File.ReadAllText(Path.Combine(gameDir, "game.json"))) : null;
             string orig = Path.Combine(gameDir, "orig");
             if (!Directory.Exists(Path.Combine(orig, "Managed"))) { Native.Log("no original assemblies kept: import the zip again"); return 1; }
+            // an import that never finished (it crashed or was stopped) left only part of the data: re-patching the
+            // assemblies can't complete it, and marking it ready would start a game with missing scenes
+            string was = Json.Str(info, "status");
+            if (was != "ready" && was != "incomplete")
+            {
+                Native.Log("this game's import didn't finish (status '" + (was ?? "?") + "'): import the zip again");
+                Native.Progress("The import didn't finish: import the zip again", 1);
+                return 1;
+            }
             var g = new GameInfo
             {
                 Product = Json.Str(info, "name") ?? Path.GetFileName(gameDir), Id = Path.GetFileName(gameDir),
