@@ -20,7 +20,7 @@ namespace Forge.Convert
     public static class Entry
     {
         public const int ConverterVersion = 1;
-        public const string Build = "2026-11-30 offline-steam";   // shown first in forge-trace.log: which converter the phone ran
+        public const string Build = "2026-11-30 keep-game-files";   // shown first in forge-trace.log: which converter the phone ran
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
@@ -297,6 +297,22 @@ namespace Forge.Convert
             // remaining audio streams that belong to no converted file
             foreach (var res in Directory.GetFiles(data, "*.resource"))
                 if (!File.Exists(Path.Combine(outData, Path.GetFileName(res)))) File.Move(res, Path.Combine(outData, Path.GetFileName(res)));
+
+            // the game's own files and folders (maps, configs, bundles it loads by path, ...): kept where they were.
+            // Windows player files are left out.
+            var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Managed", "Plugins", "MonoBleedingEdge", "Resources",
+                "il2cpp_data", "UnitySubsystems", "D3D12", "boot.config", "app.info", "ScriptingAssemblies.json",
+                "RuntimeInitializeOnLoads.json", "data.unity3d", "unity default resources" };
+            int kept = 0;
+            foreach (var e in Directory.GetFileSystemEntries(data))
+            {
+                string n = Path.GetFileName(e), dst = Path.Combine(outData, n);
+                if (skip.Contains(n) || DataConvert.IsPlayerFile(n) || n.EndsWith(".resS", StringComparison.OrdinalIgnoreCase) ||
+                    File.Exists(dst) || Directory.Exists(dst)) continue;
+                try { if (Directory.Exists(e)) Directory.Move(e, dst); else File.Move(e, dst); kept++; }
+                catch (Exception x) { report.Add($"{n}: not kept ({x.Message})"); warnings++; }
+            }
+            if (kept > 0) Native.Log($"kept {kept} of the game's own files/folders");
 
             // 4. the iOS player's own files + runtime config
             Native.Progress("Finishing", 0.96f);
