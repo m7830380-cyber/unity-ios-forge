@@ -20,7 +20,7 @@ namespace Forge.Convert
     public static class Entry
     {
         public const int ConverterVersion = 1;
-        public const string Build = "2026-11-30c lzma-progress";   // shown first in forge-trace.log: which converter the phone ran
+        public const string Build = "2026-11-30d astc8-max-tex";   // shown first in forge-trace.log: which converter the phone ran
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
@@ -76,6 +76,8 @@ namespace Forge.Convert
                 if (args[i].StartsWith("--", StringComparison.Ordinal) && i + 1 < args.Length) opt[args[i].Substring(2)] = args[++i];
                 else pos.Add(args[i]);
             }
+            string mt = opt.TryGetValue("max-tex", out var mts) ? mts : Environment.GetEnvironmentVariable("FORGE_MAX_TEX");
+            Tex.MaxSize = int.TryParse(mt, out int mtv) && mtv > 0 ? mtv : 0;
             var sw = Stopwatch.StartNew();
             try
             {

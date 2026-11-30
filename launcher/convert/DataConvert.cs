@@ -377,6 +377,11 @@ namespace Forge.Convert
             var bf = it.Bf;
             int images = At.Has(bf, "m_ImageCount") ? Math.Max(1, bf["m_ImageCount"].AsInt) : 1;
             At.SetNum(bf["m_TextureFormat"], r.Format);
+            if (r.Width > 0 && r.Height > 0)
+            {
+                At.TrySet(bf, "m_Width", r.Width);
+                At.TrySet(bf, "m_Height", r.Height);
+            }
             At.TrySet(bf, "m_MipCount", r.Mips);
             At.TrySet(bf, "m_CompleteImageSize", r.Data.Length / images);
             if (At.Has(bf, "m_PlatformBlob")) At.SetBytes(bf["m_PlatformBlob"], new byte[0]);

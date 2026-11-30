@@ -1780,6 +1780,8 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 static NSArray<NSString *> *OrientationNames (void) { return @[ @"Auto-rotate", @"Landscape", @"Portrait" ]; }
 static NSArray<NSString *> *CardSizeNames (void) { return @[ @"Medium", @"Small", @"Large" ]; }   // index = cardSize pref
 static NSArray<NSString *> *SortNames (void) { return @[ @"Recently played", @"Name" ]; }
+static NSArray<NSString *> *MaxTexNames (void) { return @[ @"Original", @"2048 px", @"1024 px" ]; }
+static int MaxTexPx (void) { static const int px [] = { 0, 2048, 1024 }; NSInteger i = Pref (@"maxTex"); return px [MIN (2, MAX (0, i))]; }
 static UIView *
 Swatch (UIColor *c, CGFloat d)
 {
@@ -1826,7 +1828,9 @@ Swatch (UIColor *c, CGFloat d)
 		return _engines.count;
 	if (s == 1)
 		return [self downloadRows].count;
-	return 4;   // appearance: theme, orientation, cards, sort. source: source, token, zip, close
+	if (s == 2)
+		return 5;   // appearance: theme, orientation, cards, sort, maxTex
+	return 4;   // source: source, token, zip, close
 }
 - (UITableViewCell *)cellWithIcon: (NSString *)icon tint: (UIColor *)tint
 {
@@ -1940,6 +1944,7 @@ Chip (NSString *t, UIColor *c)
 			@[ @"rectangle.landscape.rotate", @"Orientation", OrientationNames () [MIN (2, MAX (0, Pref (@"orientation")))] ],
 			@[ @"square.grid.3x2.fill", @"Card size", CardSizeNames () [MIN (2, MAX (0, Pref (@"cardSize")))] ],
 			@[ @"arrow.up.arrow.down", @"Sort library", SortNames () [MIN (1, MAX (0, Pref (@"sort")))] ],
+			@[ @"photo.fill", @"Max texture size", MaxTexNames () [MIN (2, MAX (0, Pref (@"maxTex")))] ],
 		];
 		NSArray *r = rows [ip.row];
 		UITableViewCell *c = [self cellWithIcon: r [0] tint: Accent ()];
@@ -2111,9 +2116,16 @@ Chip (NSString *t, UIColor *c)
 		}];
 		break;
 	}
-	default: {
+	case 3: {
 		[self pick: @"Sort library" options: SortNames () current: Pref (@"sort") from: src done: ^(NSInteger i) {
 			SetPref (@"sort", i);
+			[me reload];
+		}];
+		break;
+	}
+	default: {
+		[self pick: @"Max texture size (on import)" options: MaxTexNames () current: Pref (@"maxTex") from: src done: ^(NSInteger i) {
+			SetPref (@"maxTex", i);
 			[me reload];
 		}];
 		break;
@@ -2249,6 +2261,9 @@ Chip (NSString *t, UIColor *c)
 		}
 		if (!result) {
 			[cargs addObjectsFromArray: @[ @"--games", GamesDir (), @"--bundle", root, @"--docs", docs ]];
+			int maxTex = MaxTexPx ();
+			if (maxTex > 0)
+				[cargs addObjectsFromArray: @[ @"--max-tex", [NSString stringWithFormat: @"%d", maxTex] ]];
 			std::vector<const char *> av;
 			for (NSString *s in cargs)
 				av.push_back (s.UTF8String);

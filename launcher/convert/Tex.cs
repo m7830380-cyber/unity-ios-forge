@@ -12,8 +12,9 @@ namespace Forge.Convert
     public static class Tex
     {
         public const int DXT1 = 10, DXT5 = 12, RGBAHalf = 17, BC6H = 24, BC7 = 25, BC4 = 26, BC5 = 27, DXT1Crunched = 28, DXT5Crunched = 29;
-        public const int ASTC4 = 48, ASTC6 = 50;
+        public const int ASTC4 = 48, ASTC6 = 50, ASTC8 = 51;
         public static float Quality = 10f;   // astcenc "fast": ~5x quicker than "medium", nearly the same look
+        public static int MaxSize = 0;       // optional texture downscale cap (0 = original)
 
         public static bool Convertible(int fmt) => fmt == DXT1 || fmt == DXT5 || fmt == BC6H || fmt == BC7 || fmt == BC4 || fmt == BC5 || fmt == DXT1Crunched || fmt == DXT5Crunched;
 
@@ -27,7 +28,7 @@ namespace Forge.Convert
             return l;
         }
 
-        public struct Result { public int Format, Mips; public byte[] Data; }
+        public struct Result { public int Format, Mips, Width, Height; public byte[] Data; }
 
         public static unsafe Result Transcode(int fmt, int w, int h, int mips, int images, byte[] data)
         {
@@ -47,18 +48,51 @@ namespace Forge.Convert
 
             if (fmt == BC6H) return Bc6hToHalf(data, sizes, images, mips);
 
-            int tfmt = (fmt == DXT1 && Math.Max(w, h) >= 512) ? ASTC6 : ASTC4;
-            int block = tfmt == ASTC6 ? 6 : 4;
+            int nw = w, nh = h;
+            bool downscale = MaxSize > 0 && Math.Max(w, h) > MaxSize;
+            if (downscale)
+            {
+                double s = (double)MaxSize / Math.Max(w, h);
+                nw = Math.Max(1, (int)Math.Round(w * s));
+                nh = Math.Max(1, (int)Math.Round(h * s));
+            }
+            var outSizes = downscale ? new List<(int w, int h)> { (nw, nh) } : sizes;
+            int outMips = downscale ? 1 : mips;
+
+            int maxOut = Math.Max(nw, nh);
+            int tfmt = (maxOut >= 1024 && fmt != BC5) ? ASTC8
+                     : maxOut >= 512 ? ASTC6
+                     : ASTC4;
+            int block = tfmt == ASTC8 ? 8 : tfmt == ASTC6 ? 6 : 4;
             long outSize = 0;
-            foreach (var (mw, mh) in sizes) outSize += (long)Blocks(mw, block) * Blocks(mh, block) * 16;
+            foreach (var (mw, mh) in outSizes) outSize += (long)Blocks(mw, block) * Blocks(mh, block) * 16;
             var output = new byte[outSize * images];
             int pos = 0, opos = 0;
             int maxPw = Blocks(w) * 4, maxPh = Blocks(h) * 4;
             var rgba = new byte[maxPw * maxPh * 4];
-            var crop = block != 4 ? new byte[w * h * 4] : null;
+            var crop = downscale ? new byte[nw * nh * 4] : (block != 4 ? new byte[w * h * 4] : null);
             fixed (byte* src = data) fixed (byte* px = rgba) fixed (byte* dst = output)
             {
                 for (int im = 0; im < images; im++)
+                {
+                    if (downscale)
+                    {
+                        int pw = Blocks(w) * 4, ph = Blocks(h) * 4;
+                        int n0 = Blocks(w) * Blocks(h) * BlockBytes(fmt);
+                        int rc = Native.DecodeBC(fmt, src + pos, n0, pw, ph, px);
+                        if (rc != 0) throw new InvalidOperationException("BC decode failed: " + rc);
+                        pos += srcImg;
+                        int need = Blocks(nw, block) * Blocks(nh, block) * 16;
+                        int got;
+                        fixed (byte* cp = crop)
+                        {
+                            Downsample(px, w, h, pw * 4, cp, nw, nh);
+                            got = Native.AstcEncode(block, cp, nw, nh, dst + opos, need, Quality);
+                        }
+                        if (got != need) throw new InvalidOperationException($"ASTC encode: {got} != {need}");
+                        opos += need;
+                        continue;
+                    }
                     foreach (var (mw, mh) in sizes)
                     {
                         int pw = Blocks(mw) * 4, ph = Blocks(mh) * 4;
@@ -82,8 +116,33 @@ namespace Forge.Convert
                         if (got != need) throw new InvalidOperationException($"ASTC encode: {got} != {need}");
                         opos += need;
                     }
+                }
             }
-            return new Result { Format = tfmt, Mips = mips, Data = output };
+            return new Result { Format = tfmt, Mips = outMips, Width = nw, Height = nh, Data = output };
+        }
+
+        static unsafe void Downsample(byte* src, int sw, int sh, int spitch, byte* dst, int dw, int dh)
+        {
+            for (int dy = 0; dy < dh; dy++)
+            {
+                int y0 = (int)((long)dy * sh / dh);
+                int y1 = Math.Max(y0 + 1, (int)((long)(dy + 1) * sh / dh));
+                byte* drow = dst + (long)dy * dw * 4;
+                for (int dx = 0; dx < dw; dx++)
+                {
+                    int x0 = (int)((long)dx * sw / dw);
+                    int x1 = Math.Max(x0 + 1, (int)((long)(dx + 1) * sw / dw));
+                    int r = 0, g = 0, b = 0, a = 0, cnt = (y1 - y0) * (x1 - x0);
+                    for (int y = y0; y < y1; y++)
+                    {
+                        byte* p = src + (long)y * spitch + (long)x0 * 4;
+                        for (int x = x0; x < x1; x++, p += 4)
+                        { r += p[0]; g += p[1]; b += p[2]; a += p[3]; }
+                    }
+                    byte* o = drow + dx * 4;
+                    o[0] = (byte)(r / cnt); o[1] = (byte)(g / cnt); o[2] = (byte)(b / cnt); o[3] = (byte)(a / cnt);
+                }
+            }
         }
 
         static unsafe Result Bc6hToHalf(byte[] data, List<(int w, int h)> sizes, int images, int mips)
