@@ -34,7 +34,9 @@ namespace ForgeTouch
         string toast;
         float toastUntil, lastUiTouch, reAutoAt = -1, fpsSmooth, saveAt = -1, quitAt = -1;
         int lastW, lastH;
-        int preCullProbeState;
+        readonly HashSet<int> preCullCams = new HashSet<int>();
+        float headDumpAt = -1f;
+        bool headDumped;
         Color accent = new Color(0.545f, 0.361f, 0.965f);
 
         class Finger
@@ -81,12 +83,14 @@ namespace ForgeTouch
 
         void OnPreCullProbe(Camera c)
         {
-            if (preCullProbeState != 2)
+            if (c == null) return;
+            int id = c.GetInstanceID();
+            if (preCullCams.Count < 10 && preCullCams.Add(id))
             {
-                preCullProbeState = 2;
-                Debug.Log("[Forge] Camera.onPreCull fired: " + (c ? c.name : "null") + " tag=" + (c ? c.tag : ""));
+                Debug.Log($"[Forge] Camera.onPreCull: {c.name} tag={c.tag} id={id}");
+                if (c.name != "PostCamera" && headDumpAt < 0f)
+                    headDumpAt = Time.unscaledTime + 2f;
             }
-            Camera.onPreCull -= OnPreCullProbe;
         }
 
         void OnDestroy()
@@ -237,10 +241,20 @@ namespace ForgeTouch
             }
             if (saveAt > 0 && Time.unscaledTime >= saveAt) { saveAt = -1; layout.Save(); }
             if (quitAt > 0 && Time.unscaledTime >= quitAt) Environment.Exit(0);
-            if (preCullProbeState == 0 && Time.unscaledTime > 5f)
+            if (!headDumped && headDumpAt > 0f && Time.unscaledTime >= headDumpAt)
             {
-                preCullProbeState = 1;
-                Debug.LogWarning("[Forge] Camera.onPreCull has not fired after 5s");
+                headDumped = true;
+                int n = 0;
+                foreach (var r in FindObjectsOfType<Renderer>(true))
+                {
+                    if (r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly ||
+                        r.name.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Debug.Log($"[Forge] head-probe: {r.name} enabled={r.enabled} active={r.gameObject.activeInHierarchy} cast={r.shadowCastingMode} layer={r.gameObject.layer}");
+                        if (++n >= 20) break;
+                    }
+                }
+                if (n == 0) Debug.Log("[Forge] head-probe: no matching renderers");
             }
             float dt = Time.unscaledDeltaTime;
             if (dt > 0) fpsSmooth = fpsSmooth <= 0 ? 1f / dt : Mathf.Lerp(fpsSmooth, 1f / dt, 0.05f);
