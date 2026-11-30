@@ -100,15 +100,22 @@ namespace Forge.Convert
             lock (Report) { if (Report.Count < 400) Report.Add(s); }
         }
 
-        public void ConvertFile(string src, string dst, Action<string, float> progress)
+        string archivePrefix = "";   // "archive:/CAB-x/" for a file inside an AssetBundle: streamed data paths carry it
+
+        /// archive: the mount prefix of a file inside an AssetBundle ("archive:/CAB-x/"), null for a player file.
+        /// A file with type trees (bundles) is read and written with its own trees: no layout migration, the player
+        /// adapts to them itself.
+        public void ConvertFile(string src, string dst, Action<string, float> progress, string archive = null)
         {
+            archivePrefix = archive ?? "";
             var am = NewManager();
             string tmp = dst + ".tmp";
             try
             {
                 var inst = am.LoadAssetsFile(src, false);
                 var file = inst.file;
-                mig = new Migrator(am, file.Metadata.UnityVersion, string.IsNullOrEmpty(targetUnity) ? file.Metadata.UnityVersion : targetUnity);
+                bool ownTrees = file.Metadata.TypeTreeEnabled;
+                mig = new Migrator(am, file.Metadata.UnityVersion, ownTrees || string.IsNullOrEmpty(targetUnity) ? file.Metadata.UnityVersion : targetUnity);
                 committed = new HashSet<long>();
                 string name = Path.GetFileName(src);
                 Trace.Line($"file {name}{Mem.Text()}");
@@ -198,7 +205,7 @@ namespace Forge.Convert
 
                 // ---- stamp + write
                 file.Metadata.TargetPlatform = IosPlatform;
-                if (!string.IsNullOrEmpty(targetUnity)) file.Metadata.UnityVersion = targetUnity;
+                if (!ownTrees && !string.IsNullOrEmpty(targetUnity)) file.Metadata.UnityVersion = targetUnity;
                 using (var w = new AssetsFileWriter(tmp)) file.Write(w, 0);
                 am.UnloadAll(false);
                 if (File.Exists(dst)) File.Delete(dst);
@@ -232,6 +239,7 @@ namespace Forge.Convert
         {
             var file = inst.file;
             string ressName = Path.GetFileName(src) + ".resS";
+            string ressPath = archivePrefix + ressName;   // as stored in the objects
             string srcRess = src + ".resS";
             var streamed = new List<Item>();
             var inline = new List<Item>();
@@ -243,7 +251,7 @@ namespace Forge.Convert
                 {
                     // read just the trailing m_StreamData of the raw object (meshes are big: no full typetree round trip)
                     var raw = ReadRaw(file, info);
-                    var sd = MeshStream(raw, ressName);
+                    var sd = MeshStream(raw, ressPath);
                     if (sd.HasValue) streamed.Add(new Item { Info = info, Type = t, Offset = sd.Value.off, Size = sd.Value.size, Raw = raw });
                     continue;
                 }
@@ -299,7 +307,7 @@ namespace Forge.Convert
                         {
                             var r = it.Res.Value;
                             output.Write(r.Data, 0, r.Data.Length);
-                            Apply(it, r, (pos, r.Data.Length, ressName));
+                            Apply(it, r, (pos, r.Data.Length, ressPath));
                             Commit(it.Info, it.Bf);
                             pos += r.Data.Length;
                             TextureCount++;
@@ -310,14 +318,14 @@ namespace Forge.Convert
                             output.Write(data, 0, data.Length);
                             if (it.Bf == null)
                             {
-                                if (!RepointMesh(it, ressName, pos)) { Problems++; Note($"mesh re-point failed in {Path.GetFileName(src)}"); }
+                                if (!RepointMesh(it, ressPath, pos)) { Problems++; Note($"mesh re-point failed in {Path.GetFileName(src)}"); }
                             }
                             else
                             {
                                 var sdf = it.Bf["m_StreamData"];
                                 At.SetNum(sdf["offset"], pos);
                                 At.SetNum(sdf["size"], data.Length);
-                                At.SetStr(sdf["path"], ressName);
+                                At.SetStr(sdf["path"], ressPath);
                                 Commit(it.Info, it.Bf);
                             }
                             pos += data.Length;

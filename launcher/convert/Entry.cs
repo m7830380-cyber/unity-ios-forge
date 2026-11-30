@@ -20,7 +20,7 @@ namespace Forge.Convert
     public static class Entry
     {
         public const int ConverterVersion = 1;
-        public const string Build = "2026-11-30 keep-game-files";   // shown first in forge-trace.log: which converter the phone ran
+        public const string Build = "2026-11-30 bundles+fast-astc";   // shown first in forge-trace.log: which converter the phone ran
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
@@ -287,11 +287,6 @@ namespace Forge.Convert
             string sa = Path.Combine(data, "StreamingAssets");
             if (Directory.Exists(sa))
             {
-                if (Directory.GetFiles(sa, "*.bundle", SearchOption.AllDirectories).Any())
-                {
-                    report.Add("StreamingAssets has AssetBundles: they are not converted yet (Windows shaders/textures inside)");
-                    warnings++;
-                }
                 if (!Directory.Exists(Path.Combine(outData, "Raw"))) Directory.Move(sa, Path.Combine(outData, "Raw"));
             }
             // remaining audio streams that belong to no converted file
@@ -313,6 +308,27 @@ namespace Forge.Convert
                 catch (Exception x) { report.Add($"{n}: not kept ({x.Message})"); warnings++; }
             }
             if (kept > 0) Native.Log($"kept {kept} of the game's own files/folders");
+
+            // AssetBundles (StreamingAssets or the game's own folders): built for Windows, converted like the player data
+            var bundles = BundleConvert.Find(outData);
+            for (int i = 0; i < bundles.Count; i++)
+            {
+                string b = bundles[i], rel = b.Substring(outData.Length + 1);
+                float f0 = 0.95f + 0.01f * i / bundles.Count;
+                Native.Progress($"Converting bundle {i + 1}/{bundles.Count}", f0);
+                var t0 = Stopwatch.StartNew();
+                try
+                {
+                    BundleConvert.Convert(b, conv, Path.Combine(gameDir, ".bundle-work"), (m, fr) => Native.Progress($"Bundle {i + 1}/{bundles.Count}: {m}", f0));
+                    Native.Log($"bundle {rel}: {t0.Elapsed.TotalSeconds:F1} s");
+                }
+                catch (Exception x)
+                {
+                    report.Add($"bundle {rel}: not converted ({x.GetType().Name}: {x.Message})");
+                    warnings++;
+                    Native.Log($"bundle {rel}: FAILED {x.GetType().Name}: {x.Message}");
+                }
+            }
 
             // 4. the iOS player's own files + runtime config
             Native.Progress("Finishing", 0.96f);

@@ -13,7 +13,7 @@ namespace Forge.Convert
     {
         public const int DXT1 = 10, DXT5 = 12, RGBAHalf = 17, BC6H = 24, BC7 = 25, BC4 = 26, BC5 = 27, DXT1Crunched = 28, DXT5Crunched = 29;
         public const int ASTC4 = 48, ASTC6 = 50;
-        public static float Quality = 60f;   // astcenc "medium"
+        public static float Quality = 10f;   // astcenc "fast": ~5x quicker than "medium", nearly the same look
 
         public static bool Convertible(int fmt) => fmt == DXT1 || fmt == DXT5 || fmt == BC6H || fmt == BC7 || fmt == BC4 || fmt == BC5 || fmt == DXT1Crunched || fmt == DXT5Crunched;
 
