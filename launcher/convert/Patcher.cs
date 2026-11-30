@@ -11,7 +11,7 @@ namespace Forge.Convert
     /// Patches a Windows Mono Unity game's managed assemblies to run on iOS (on the launcher's Mono JIT).
     /// Generic rules (from the forge patcher, generalised from the R.E.P.O. / PEAK / People Playground ports):
     ///  * P/Invokes into Windows / desktop libraries become managed stubs (DllNotFoundException, or default values
-    ///    for user32/kernel32 & co. window cosmetics). SDK wrappers (Steamworks.NET, Facepunch) treat that as "no Steam".
+    ///    for user32/kernel32 & co. window cosmetics). steam_api becomes an offline Steam client (Steam.cs).
     ///  * Process.Start(string) -> ForgeShim.Platform (URLs open in Safari, everything else is blocked).
     ///  * UnityEngine.Microphone -> ForgeShim.Mic, legacy UnityEngine.Input -> ForgeShim.VInput (touch layer),
     ///    Cursor lock/visibility -> ForgeShim.IosCursor, Screen.SetResolution / fullScreen ignored,
@@ -60,6 +60,7 @@ namespace Forge.Convert
             var shim = AssemblyDefinition.ReadAssembly(shimPath, rp);
 
             var shipped = SelectShipped(inDir);
+            uint appId = Steam.FindAppId(inDir);
             var names = new List<string>();
             int unreadable = 0, k = 0;
             foreach (var path in shipped)
@@ -69,7 +70,7 @@ namespace Forge.Convert
                 try { asm = AssemblyDefinition.ReadAssembly(path, rp); }
                 catch (BadImageFormatException) { unreadable++; continue; }   // a native DLL in Managed/
                 var c = new Ctx(asm.MainModule, shim.MainModule, this);
-                Add("pinvoke", StubPInvokes(c));
+                Add("pinvoke", StubPInvokes(c, appId));
                 Add("process", RedirectProcess(c));
                 Add("microphone", RedirectStatic(c, "UnityEngine.Microphone", "Mic", true));
                 Add("input", RedirectStatic(c, "UnityEngine.Input", "VInput", false));
@@ -165,7 +166,7 @@ namespace Forge.Convert
         public static string Sig(MethodReference mr) => string.Join(",", mr.Parameters.Select(p => p.ParameterType.FullName));
 
         // ------------------------------------------------------------------------------------------
-        static int StubPInvokes(Ctx c)
+        static int StubPInvokes(Ctx c, uint appId)
         {
             int n = 0;
             var mod = c.Mod;
@@ -181,6 +182,7 @@ namespace Forge.Convert
                     if (lib == "__Internal" || lib.StartsWith("libc", StringComparison.Ordinal) || lib.StartsWith("/usr/lib", StringComparison.Ordinal) ||
                         lib.StartsWith("/System/", StringComparison.Ordinal) || lib == "libSystem" || lib == "MonoPosixHelper" || lib == "System.Native")
                         continue;
+                    string ep = string.IsNullOrEmpty(m.PInvokeInfo.EntryPoint) ? m.Name : m.PInvokeInfo.EntryPoint;
                     m.PInvokeInfo = null;     // Cecil's setter turns IsPInvokeImpl back on,
                     m.IsPInvokeImpl = false;  // so clear the flag afterwards
                     m.IsPreserveSig = false;
@@ -189,7 +191,9 @@ namespace Forge.Convert
                     m.Body = new MethodBody(m);
                     var il = m.Body.GetILProcessor();
                     string l = lib.ToLowerInvariant();
-                    if (DefaultReturnLibs.Any(x => l.StartsWith(x, StringComparison.Ordinal)))
+                    if (Steam.IsSteamLib(lib))
+                        Steam.EmitStub(m, il, ep, appId);
+                    else if (DefaultReturnLibs.Any(x => l.StartsWith(x, StringComparison.Ordinal)))
                         EmitDefaultReturn(m, il);
                     else
                     {
