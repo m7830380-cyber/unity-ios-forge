@@ -2092,24 +2092,28 @@ Chip (NSString *t, UIColor *c)
 		}];
 		break;
 	}
-	case 1:
+	case 1: {
 		[self pick: @"Orientation" options: OrientationNames () current: Pref (@"orientation") from: src done: ^(NSInteger i) {
 			SetPref (@"orientation", i);
 			[me orientationChanged];
 			[me reload];
 		}];
 		break;
-	case 2:
+	}
+	case 2: {
 		[self pick: @"Card size" options: CardSizeNames () current: Pref (@"cardSize") from: src done: ^(NSInteger i) {
 			SetPref (@"cardSize", i);
 			[me reload];
 		}];
 		break;
-	default:
+	}
+	default: {
 		[self pick: @"Sort library" options: SortNames () current: Pref (@"sort") from: src done: ^(NSInteger i) {
 			SetPref (@"sort", i);
 			[me reload];
 		}];
+		break;
+	}
 	}
 }
 
