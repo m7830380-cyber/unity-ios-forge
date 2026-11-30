@@ -34,17 +34,41 @@ namespace Forge.Convert
         }
 
         // ------------------------------------------------------------------ blob (chunks + entry table)
-        static List<byte[]> PlatformChunks(AssetTypeValueField bf, byte[] blob, int pi)
+        /// A platform's LZ4 chunks, decompressed on demand with at most two held at once: a big shader's whole
+        /// D3D11 data (hundreds of MB on 2021+) never has to sit in memory together.
+        sealed class Chunks
+        {
+            readonly byte[] blob; readonly List<long> offs, cls, dls; readonly string name;
+            readonly Dictionary<int, byte[]> held = new Dictionary<int, byte[]>(); readonly List<int> lru = new List<int>();
+            public Chunks(byte[] blob, List<long> offs, List<long> cls, List<long> dls, string name) { this.blob = blob; this.offs = offs; this.cls = cls; this.dls = dls; this.name = name; }
+            public int Count => offs.Count;
+            public long Total => dls.Sum();
+            public byte[] this[int i]
+            {
+                get
+                {
+                    if (held.TryGetValue(i, out var d)) { lru.Remove(i); lru.Add(i); return d; }
+                    if (dls[i] > int.MaxValue || cls[i] > int.MaxValue || offs[i] > int.MaxValue) throw new InvalidOperationException($"chunk {i} too big: {dls[i]} bytes");
+                    if (lru.Count >= 2) { held.Remove(lru[0]); lru.RemoveAt(0); }
+                    Trace.Line($"  {name}: chunk {i}/{Count}: {cls[i] >> 10} KB -> {dls[i] >> 10} KB{Mem.Text()}");
+                    d = Native.Lz4Decompress(blob, (int)offs[i], (int)cls[i], (int)dls[i]);
+                    held[i] = d; lru.Add(i);
+                    return d;
+                }
+            }
+        }
+
+        static Chunks PlatformChunks(AssetTypeValueField bf, byte[] blob, int pi)
         {
             var offs = At.Items(At.Items(bf["offsets"])[pi]).Select(At.Num).ToList();
             var cls = At.Items(At.Items(bf["compressedLengths"])[pi]).Select(At.Num).ToList();
             var dls = At.Items(At.Items(bf["decompressedLengths"])[pi]).Select(At.Num).ToList();
-            var l = new List<byte[]>();
-            for (int j = 0; j < offs.Count; j++) l.Add(Native.Lz4Decompress(blob, (int)offs[j], (int)cls[j], (int)dls[j]));
-            return l;
+            string name = bf["m_ParsedForm"]["m_Name"].AsString;
+            Trace.Line($"  {name}: blob {blob.Length >> 10} KB, {offs.Count} chunk(s), {dls.Sum() >> 20} MB unpacked");
+            return new Chunks(blob, offs, cls, dls, name);
         }
 
-        static List<(int o, int l, int c)> Entries(List<byte[]> chunks)
+        static List<(int o, int l, int c)> Entries(Chunks chunks)
         {
             var d = chunks[0];
             int n = BitConverter.ToInt32(d, 0);
@@ -53,7 +77,7 @@ namespace Forge.Convert
             return r;
         }
 
-        static byte[] Seg(List<byte[]> chunks, (int o, int l, int c) e)
+        static byte[] Seg(Chunks chunks, (int o, int l, int c) e)
         {
             var r = new byte[e.l];
             Buffer.BlockCopy(chunks[e.c], e.o, r, 0, e.l);
@@ -291,7 +315,7 @@ namespace Forge.Convert
         /// Named cbuffers (UnityPerDraw, UnityPerMaterial ...): the union of their variables over every DX11 program of
         /// the shader, so vertex and fragment programs agree on member offsets (the SRP Batcher rejects a mismatch).
         /// $Globals stays per program; a cbuffer whose variants disagree is left alone.
-        static Dictionary<string, CbInfo> SharedLayouts(AssetTypeValueField bf, List<byte[]> chunks, List<(int, int, int)> ents, string name, List<string> msgs)
+        static Dictionary<string, CbInfo> SharedLayouts(AssetTypeValueField bf, Chunks chunks, List<(int, int, int)> ents, string name, List<string> msgs)
         {
             var union = new Dictionary<string, (int size, Dictionary<string, Var> vars)>();
             var bad = new HashSet<string>();
@@ -351,8 +375,7 @@ namespace Forge.Convert
         {
             string name = bf["m_ParsedForm"]["m_Name"].AsString;
             var chunks = PlatformChunks(bf, At.Bytes(bf["compressedBlob"]), pi);
-            Trace.Line($"  {name}: {chunks.Count} chunk(s), {chunks.Sum(c => (long)c.Length) >> 20} MB{Mem.Text()}");
-            var ents = Entries(chunks);
+                        var ents = Entries(chunks);
             var stats = new Stats();
             var layouts = SharedLayouts(bf, chunks, ents, name, stats.Msgs);
             Trace.Line($"  {name}: {ents.Count} entries, {layouts.Count} shared layouts");

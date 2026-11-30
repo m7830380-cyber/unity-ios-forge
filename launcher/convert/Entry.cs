@@ -25,8 +25,33 @@ namespace Forge.Convert
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
         /// 2021+ Mono, whose overflow kills the app with no trace. The work runs on a 64 MB thread instead, which parks
         /// afterwards rather than exiting (a thread exit can crash the 2021+ Mono's GC).
+#if !HOSTTEST
+        [System.Runtime.InteropServices.DllImport("__Internal")] static extern int open(string path, int flags, int mode);
+        [System.Runtime.InteropServices.DllImport("__Internal")] static extern int dup2(int fd, int fd2);
+        [System.Runtime.InteropServices.DllImport("__Internal")] static extern int close(int fd);
+        /// What Mono prints when it dies (out of memory, a native crash with its stack) goes to stderr, which nobody sees
+        /// on the phone: it is sent to Documents/forge-crash.log instead.
+        static void CaptureStderr()
+        {
+            try
+            {
+                string docs = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(typeof(Entry).Assembly.Location)));
+                if (string.IsNullOrEmpty(docs) || !Directory.Exists(docs)) return;
+                int fd = open(Path.Combine(docs, "forge-crash.log"), 0x1 | 0x200 | 0x400, 420);   // O_WRONLY|O_CREAT|O_TRUNC, 0644
+                if (fd < 0) return;
+                dup2(fd, 2);
+                close(fd);
+                Console.Error.WriteLine($"converter stderr, {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            }
+            catch (Exception e) { Native.Log("stderr capture: " + e.Message); }
+        }
+#endif
+
         public static int Run(string[] args)
         {
+#if !HOSTTEST
+            CaptureStderr();
+#endif
             int rc = 1;
             var done = new System.Threading.ManualResetEvent(false);
             var t = new System.Threading.Thread(() =>

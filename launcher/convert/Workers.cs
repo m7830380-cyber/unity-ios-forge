@@ -77,6 +77,7 @@ namespace Forge.Convert
     public static class Trace
     {
         static StreamWriter w;
+        public static string Dir;
         static readonly object gate = new object();
 
         public static void Open()
@@ -86,6 +87,7 @@ namespace Forge.Convert
                 string asm = Path.GetDirectoryName(typeof(Trace).Assembly.Location);          // Documents/Forge/Convert
                 string docs = Path.GetDirectoryName(Path.GetDirectoryName(asm));
                 if (string.IsNullOrEmpty(docs) || !Directory.Exists(docs)) docs = Path.GetTempPath();
+                Dir = docs;
                 lock (gate)
                 {
                     w?.Dispose();
