@@ -872,7 +872,10 @@ namespace Forge.Convert
                             {
                                 pl.Sub = ReadSub(Segment(dx, bi));
                                 if (pl.Sub.GlobalKw.Concat(pl.Sub.LocalKw).Any(InstancingKw.Contains)) { pl.Instancing = true; continue; }
-                                pl.P = MergeParams(pl.Sub);
+                                // 2021.2: the blob's cbuffers are partial; layouts/bindings shared by the stage's variants live in m_CommonParameters
+                                pl.P = At.Has(p[prog], "m_CommonParameters")
+                                    ? MergeParamsN(p[prog]["m_CommonParameters"], NameMap(p), new ParamsN { Cbs = pl.Sub.Cbs, Binds = pl.Sub.Binds })
+                                    : MergeParams(pl.Sub);
                                 pl.Dxbc = PrepDxbc(pl.Sub.Code, pl.P);
                                 pl.IsVS = DxVS.Contains(t);
                             }
@@ -944,7 +947,8 @@ namespace Forge.Convert
                             if (!DxVS.Contains(t) && !DxPS.Contains(t)) continue;
                             if (!results.TryGetValue((int)At.Num(e["m_BlobIndex"]), out var r)) continue;
                             var ne = At.Clone(e);
-                            SetTtParams(ne, r.Cbs, r.Binds, N);
+                            // 2021.2 players read parameters from the blob (their own Metal entries leave m_Parameters empty)
+                            if (!At.Has(ne, "m_Parameters")) SetTtParams(ne, r.Cbs, r.Binds, N);
                             At.SetNum(ne["m_BlobIndex"], r.MetalIndex);
                             At.SetNum(ne["m_GpuProgramType"], DxVS.Contains(t) ? MetalVS : MetalFS);
                             var chv = ne["m_Channels"]["m_Channels"];
@@ -958,6 +962,7 @@ namespace Forge.Convert
                             }
                         }
                         At.SetItems(spv, outl);
+                        ClearCommon(p[prog]);   // the Metal entries carry their full parameters
                     }
                     var niv = p["m_NameIndices"];
                     At.SetItems(niv, N.Pairs().Select(kv =>
