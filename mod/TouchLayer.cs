@@ -87,9 +87,12 @@ namespace ForgeTouch
             int id = c.GetInstanceID();
             if (preCullCams.Count < 10 && preCullCams.Add(id))
             {
-                Debug.Log($"[Forge] Camera.onPreCull: {c.name} tag={c.tag} id={id}");
-                if (c.name != "PostCamera" && headDumpAt < 0f)
+                Debug.Log($"[Forge] Camera.onPreCull: {c.name} tag={c.tag} id={id} mask={c.cullingMask}");
+                if (c.CompareTag("MainCamera") && c.name != "PostCamera")
+                {
                     headDumpAt = Time.unscaledTime + 2f;
+                    headDumped = false;
+                }
             }
         }
 
@@ -247,11 +250,16 @@ namespace ForgeTouch
                 int n = 0;
                 foreach (var r in FindObjectsOfType<Renderer>(true))
                 {
+                    string rn = r.name;
                     if (r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly ||
-                        r.name.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0)
+                        rn.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        rn.IndexOf("teeth", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        rn.IndexOf("mouth", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        rn.IndexOf("tongue", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        rn.IndexOf("hair", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        Debug.Log($"[Forge] head-probe: {r.name} enabled={r.enabled} active={r.gameObject.activeInHierarchy} cast={r.shadowCastingMode} layer={r.gameObject.layer}");
-                        if (++n >= 20) break;
+                        Debug.Log($"[Forge] head-probe: {rn} enabled={r.enabled} active={r.gameObject.activeInHierarchy} cast={r.shadowCastingMode} layer={r.gameObject.layer}");
+                        if (++n >= 30) break;
                     }
                 }
                 if (n == 0) Debug.Log("[Forge] head-probe: no matching renderers");
