@@ -49,6 +49,8 @@ namespace Forge.Convert
             Trace.Line($"engine {targetUnity}, {threads} conversion thread(s)");
         }
 
+        public static bool IsPlayerFile(string f) => PlayerFileRe.IsMatch(f);
+
         public static List<string> PlayerFiles(string dataDir)
         {
             var l = Directory.GetFiles(dataDir).Select(Path.GetFileName).Where(f => PlayerFileRe.IsMatch(f)).OrderBy(f => f, StringComparer.Ordinal).ToList();

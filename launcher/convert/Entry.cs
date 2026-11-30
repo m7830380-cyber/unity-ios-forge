@@ -181,52 +181,7 @@ namespace Forge.Convert
                 // 1. assemblies
                 warnings += PatchAssemblies(L, g, outData, report, 0.02f, 0.10f);
 
-                // 2. player data
-                var conv = new DataConvert(L.Tpk, L.PlayerUnity, new Shader2020());
-                conv.MeasureReference(L.DefaultResources);
-                var files = DataConvert.PlayerFiles(data);
-                long totalBytes = files.Sum(f => Size(Path.Combine(data, f)) + Size(Path.Combine(data, f) + ".resS")), doneBytes = 0;
-                foreach (var f in files)
-                {
-                    string src = Path.Combine(data, f);
-                    long sz = Size(src) + Size(src + ".resS");
-                    float f0 = 0.12f + 0.83f * doneBytes / Math.Max(1, totalBytes), f1 = 0.12f + 0.83f * (doneBytes + sz) / Math.Max(1, totalBytes);
-                    Native.Progress($"Converting {f}", f0);
-                    var t0 = Stopwatch.StartNew();
-                    conv.ConvertFile(src, Path.Combine(outData, f), (msg, fr) => Native.Progress(msg, fr < 0 ? f0 : f0 + (f1 - f0) * fr));
-                    Native.Log($"{f}: {t0.Elapsed.TotalSeconds:F1} s (shaders {conv.ShaderCount}, textures {conv.TextureCount} so far)");
-                    // the unzipped copy is temporary: free the space as we go
-                    TryDelete(src); TryDelete(src + ".resS");
-                    doneBytes += sz;
-                }
-                warnings += conv.ShaderFailures + conv.Problems;
-                report.AddRange(conv.Report);
-
-                // 3. StreamingAssets -> Data/Raw (moved: same volume)
-                string sa = Path.Combine(data, "StreamingAssets");
-                if (Directory.Exists(sa))
-                {
-                    if (Directory.GetFiles(sa, "*.bundle", SearchOption.AllDirectories).Any())
-                    {
-                        report.Add("StreamingAssets has AssetBundles: they are not converted yet (Windows shaders/textures inside)");
-                        warnings++;
-                    }
-                    Directory.Move(sa, Path.Combine(outData, "Raw"));
-                }
-                // remaining audio streams that belong to no converted file
-                foreach (var res in Directory.GetFiles(data, "*.resource"))
-                    if (!File.Exists(Path.Combine(outData, Path.GetFileName(res)))) File.Move(res, Path.Combine(outData, Path.GetFileName(res)));
-
-                // 4. the iOS player's own files + runtime config
-                Native.Progress("Finishing", 0.96f);
-                InstallPlayerFiles(L, outData);
-                WriteRuntimeConfig(L, g, orig, outData);
-                File.WriteAllLines(Path.Combine(gameDir, "convert-report.txt"), report);
-                WriteInfo(gameDir, g, "ready", warnings, $"shaders {conv.ShaderCount} ({conv.ShaderFailures} with failed programs), textures {conv.TextureCount}", null);
-                Native.Log($"done: {conv.ShaderCount} shaders ({conv.ShaderFailures} with failed programs), {conv.TextureCount} textures, {warnings} warnings");
-                foreach (var r in report.Take(30)) Native.Log("  " + r);
-                Native.Progress("Done", 1);
-                return warnings > 0 ? 2 : 0;
+                return ConvertData(L, g, data, gameDir, orig, outData, warnings, report, false);
             }
             catch (UserError e)
             {
@@ -240,6 +195,148 @@ namespace Forge.Convert
             }
         }
 
+        // 2.-4. player data, StreamingAssets, the player's own files; `resume` continues an import that stopped
+        static int ConvertData(Launcher L, GameInfo g, string data, string gameDir, string orig, string outData, int warnings, List<string> report, bool resume)
+        {
+            // 2. player data
+            var conv = new DataConvert(L.Tpk, L.PlayerUnity, new Shader2020());
+            conv.MeasureReference(L.DefaultResources);
+            var files = DataConvert.PlayerFiles(data);
+            if (resume)
+            {
+                // resuming an import that stopped: a file whose source is gone was converted completely (the source is
+                // deleted only after its output is written); check that output, convert everything else again
+                var done = new List<string>();
+                foreach (var f in Directory.GetFiles(outData).Select(Path.GetFileName))
+                {
+                    if (!DataConvert.IsPlayerFile(f) || File.Exists(Path.Combine(data, f))) continue;
+                    string bad = CheckSerialized(Path.Combine(outData, f));
+                    if (bad != null) throw new UserError($"{f} from the last run is damaged ({bad}) and its source is gone: import the zip again.");
+                    done.Add(f);
+                }
+                Native.Log($"resuming: {done.Count} file(s) already converted and intact, {files.Count} to go");
+                if (files.Count == 0 && done.Count == 0) throw new UserError("Nothing left of the last import to resume: import the zip again.");
+            }
+            long totalBytes = files.Sum(f => Size(Path.Combine(data, f)) + Size(Path.Combine(data, f) + ".resS")), doneBytes = 0;
+            foreach (var f in files)
+            {
+                string src = Path.Combine(data, f);
+                long sz = Size(src) + Size(src + ".resS");
+                float f0 = 0.12f + 0.83f * doneBytes / Math.Max(1, totalBytes), f1 = 0.12f + 0.83f * (doneBytes + sz) / Math.Max(1, totalBytes);
+                Native.Progress($"Converting {f}", f0);
+                var t0 = Stopwatch.StartNew();
+                conv.ConvertFile(src, Path.Combine(outData, f), (msg, fr) => Native.Progress(msg, fr < 0 ? f0 : f0 + (f1 - f0) * fr));
+                Native.Log($"{f}: {t0.Elapsed.TotalSeconds:F1} s (shaders {conv.ShaderCount}, textures {conv.TextureCount} so far)");
+                // the unzipped copy is temporary: free the space as we go
+                TryDelete(src); TryDelete(src + ".resS");
+                doneBytes += sz;
+            }
+            warnings += conv.ShaderFailures + conv.Problems;
+            report.AddRange(conv.Report);
+
+            // 3. StreamingAssets -> Data/Raw (moved: same volume)
+            string sa = Path.Combine(data, "StreamingAssets");
+            if (Directory.Exists(sa))
+            {
+                if (Directory.GetFiles(sa, "*.bundle", SearchOption.AllDirectories).Any())
+                {
+                    report.Add("StreamingAssets has AssetBundles: they are not converted yet (Windows shaders/textures inside)");
+                    warnings++;
+                }
+                Directory.Move(sa, Path.Combine(outData, "Raw"));
+            }
+            // remaining audio streams that belong to no converted file
+            foreach (var res in Directory.GetFiles(data, "*.resource"))
+                if (!File.Exists(Path.Combine(outData, Path.GetFileName(res)))) File.Move(res, Path.Combine(outData, Path.GetFileName(res)));
+
+            // 4. the iOS player's own files + runtime config
+            Native.Progress("Finishing", 0.96f);
+            InstallPlayerFiles(L, outData);
+            WriteRuntimeConfig(L, g, orig, outData);
+            File.WriteAllLines(Path.Combine(gameDir, "convert-report.txt"), report);
+            if (resume) report.Insert(0, "resumed after an interrupted import: the problems of the files converted before are not listed");
+            WriteInfo(gameDir, g, "ready", warnings, $"shaders {conv.ShaderCount} ({conv.ShaderFailures} with failed programs), textures {conv.TextureCount}", null);
+            Native.Log($"done: {conv.ShaderCount} shaders ({conv.ShaderFailures} with failed programs), {conv.TextureCount} textures, {warnings} warnings");
+            foreach (var r in report.Take(30)) Native.Log("  " + r);
+            Native.Progress("Done", 1);
+            return warnings > 0 ? 2 : 0;
+        }
+
+        /// A serialized file's header against its length: catches outputs cut short (crash, full disk).
+        static string CheckSerialized(string path)
+        {
+            try
+            {
+                using (var s = File.OpenRead(path))
+                {
+                    var h = new byte[48];
+                    if (s.Read(h, 0, 48) < 48) return "too short";
+                    uint BE32(int o) => (uint)(h[o] << 24 | h[o + 1] << 16 | h[o + 2] << 8 | h[o + 3]);
+                    ulong BE64(int o) => (ulong)BE32(o) << 32 | BE32(o + 4);
+                    uint ver = BE32(8);
+                    ulong size = ver >= 22 ? BE64(24) : BE32(4), dataOff = ver >= 22 ? BE64(32) : BE32(12);
+                    if (ver < 9 || ver > 100) return "bad header";
+                    if (size != (ulong)s.Length) return $"{s.Length} of {size} bytes";
+                    if (dataOff > size) return "bad header";
+                }
+                return null;
+            }
+            catch (Exception e) { return e.Message; }
+        }
+
+        /// Continues an import that stopped (crash, app closed): the unzipped game is still in its staging folder
+        /// (Games/.import-*/raw) minus the files already converted, which are in the game's Data folder.
+        /// (staging folder, its <Name>_Data) of an interrupted import of this game, or null
+        static (string staging, string data)? FindLeftover(Launcher L, string gameDir)
+        {
+            string id = Path.GetFileName(gameDir);
+            foreach (var st in Directory.GetDirectories(L.Games, ".import-*").OrderByDescending(d => d, StringComparer.Ordinal))
+            {
+                string raw = Path.Combine(st, "raw");
+                if (!Directory.Exists(raw)) continue;
+                string data = Directory.GetDirectories(raw, "*_Data", SearchOption.AllDirectories)
+                    .Where(d => Sanitize(Path.GetFileName(d).Substring(0, Path.GetFileName(d).Length - "_Data".Length)) == id)
+                    .OrderBy(d => d.Length).FirstOrDefault();
+                if (data != null) return (st, data);
+            }
+            return null;
+        }
+
+        static int Resume(Launcher L, string gameDir, object info, (string staging, string data)? left)
+        {
+            string id = Path.GetFileName(gameDir), data = left?.data, staging = left?.staging;
+            string outData = Path.Combine(gameDir, "Data"), orig = Path.Combine(gameDir, "orig");
+            if (data == null)
+            {
+                Native.Log("this game's import didn't finish and its unzipped files are gone: import the zip again");
+                Native.Progress("The import didn't finish: import the zip again", 1);
+                return 1;
+            }
+            try
+            {
+                Native.Log($"resuming the import of {id} from {Path.GetFileName(staging)}");
+                Shader2020.SetupCrashGuard(L.Games);
+                var g = new GameInfo
+                {
+                    Product = Json.Str(info, "name") ?? Path.GetFileName(data).Substring(0, Path.GetFileName(data).Length - "_Data".Length),
+                    Id = id, DataDir = data, Unity = Json.Str(info, "unity"), Era = Json.Str(info, "era"), ManagedDir = Path.Combine(orig, "Managed"),
+                };
+                Directory.CreateDirectory(outData);
+                if (Directory.Exists(Path.Combine(outData, "Managed"))) Directory.Delete(Path.Combine(outData, "Managed"), true);
+                var report = new List<string>();
+                int warnings = PatchAssemblies(L, g, outData, report, 0.02f, 0.10f);
+                int rc = ConvertData(L, g, data, gameDir, orig, outData, warnings, report, true);
+                TryDeleteDir(staging);
+                return rc;
+            }
+            catch (UserError e)
+            {
+                Native.Log(e.Message);
+                Native.Progress(e.Message, 1);
+                return 1;
+            }
+        }
+
         static int Reconvert(string gameDir, Dictionary<string, string> o)
         {
             var L = new Launcher(o);
@@ -249,12 +346,9 @@ namespace Forge.Convert
             // an import that never finished (it crashed or was stopped) left only part of the data: re-patching the
             // assemblies can't complete it, and marking it ready would start a game with missing scenes
             string was = Json.Str(info, "status");
-            if (was != "ready" && was != "incomplete")
-            {
-                Native.Log("this game's import didn't finish (status '" + (was ?? "?") + "'): import the zip again");
-                Native.Progress("The import didn't finish: import the zip again", 1);
-                return 1;
-            }
+            // leftovers of an interrupted import (even one a Re-convert already marked ready): finish that import
+            var left = FindLeftover(L, gameDir);
+            if (left != null || (was != "ready" && was != "incomplete")) return Resume(L, gameDir, info, left);
             var g = new GameInfo
             {
                 Product = Json.Str(info, "name") ?? Path.GetFileName(gameDir), Id = Path.GetFileName(gameDir),
