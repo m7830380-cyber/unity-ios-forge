@@ -651,6 +651,7 @@ static NSMutableURLRequest *
 GitHubRequest (NSString *url, NSString *accept)
 {
 	NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL: [NSURL URLWithString: url]];
+	r.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;   // a cached release listing hides a just-published update
 	[r setValue: accept forHTTPHeaderField: @"Accept"];
 	[r setValue: @"forge-launcher" forHTTPHeaderField: @"User-Agent"];
 	if (NSString *t = Token ())
@@ -1269,6 +1270,9 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 {
 	[super viewDidAppear: animated];
 	[self reload];
+	// the importer and touch layer update on their own: look for a new one on every launch, not only on the Engines tab
+	static BOOL checked;
+	if (!checked) { checked = YES; [self refreshCatalog]; }
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return LauncherMask (); }
