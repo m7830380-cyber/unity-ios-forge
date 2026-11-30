@@ -61,6 +61,42 @@ namespace Forge.Convert
                     {
                         var bun = new AssetBundleFile();
                         bun.Read(new AssetsFileReader(fs));
+                        if (bun.DataIsCompressed && LzmaBlocks(bun))
+                        {
+                            // LZMA: decoded here (with progress) into the plain data region; nodes are read from it
+                            ver = bun.Header.Version; gen = bun.Header.GenerationVersion; engine = bun.Header.EngineVersion;
+                            string data = Path.Combine(work, "data.bin");
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            long outTotal = bun.BlockAndDirInfo.BlockInfos.Sum(b => (long)b.DecompressedSize), done = 0;
+                            using (var o = new FileStream(data, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+                            {
+                                fs.Position = bun.Header.GetFileDataOffset();
+                                foreach (var b in bun.BlockAndDirInfo.BlockInfos)
+                                {
+                                    long start = fs.Position;
+                                    if (b.GetCompressionType() == 0) CopyN(fs, o, b.CompressedSize);
+                                    else Lzma.Decode(fs, b.CompressedSize, o, b.DecompressedSize,
+                                        t => progress?.Invoke($"unpacking {(done + t) >> 20}/{outTotal >> 20} MB", -1));
+                                    done += b.DecompressedSize;
+                                    fs.Position = start + b.CompressedSize;
+                                }
+                            }
+                            Trace.Line($"bundle {Path.GetFileName(path)}: LZMA {new FileInfo(path).Length >> 20} -> {outTotal >> 20} MB in {sw.Elapsed.TotalSeconds:F1} s");
+                            using (var ds = new FileStream(data, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+                            {
+                                var ld = bun.BlockAndDirInfo.DirectoryInfos;
+                                for (int i = 0; i < ld.Count; i++)
+                                {
+                                    string name = CheckName(ld[i].Name);
+                                    ds.Position = ld[i].Offset;
+                                    Extract(ds, ld[i].DecompressedSize, Path.Combine(inDir, name), name);
+                                    nodes.Add(new Node { Name = name, Flags = ld[i].Flags });
+                                }
+                            }
+                            bun.Close();
+                            File.Delete(data);
+                            break;
+                        }
                         if (bun.DataIsCompressed)
                         {
                             if (pass > 0) throw new InvalidDataException("still compressed after unpacking");
@@ -73,25 +109,13 @@ namespace Forge.Convert
                         gen = bun.Header.GenerationVersion;
                         engine = bun.Header.EngineVersion;
                         var dirs = bun.BlockAndDirInfo.DirectoryInfos;
-                        var buf = new byte[1 << 20];
                         for (int i = 0; i < dirs.Count; i++)
                         {
-                            string name = dirs[i].Name;
-                            if (name.Contains("..") || name.Contains("\\") || Path.IsPathRooted(name))
-                                throw new InvalidDataException("bad entry name " + name);
+                            string name = CheckName(dirs[i].Name);
                             bun.GetFileRange(i, out long off, out long len);
                             var s = bun.DataReader.BaseStream;
                             s.Position = off;
-                            string to = Path.Combine(inDir, name);
-                            Directory.CreateDirectory(Path.GetDirectoryName(to));
-                            using (var o = File.Create(to))
-                                for (long left = len; left > 0;)
-                                {
-                                    int n = s.Read(buf, 0, (int)Math.Min(buf.Length, left));
-                                    if (n <= 0) throw new EndOfStreamException(name);
-                                    o.Write(buf, 0, n);
-                                    left -= n;
-                                }
+                            Extract(s, len, Path.Combine(inDir, name), name);
                             nodes.Add(new Node { Name = name, Flags = dirs[i].Flags });
                         }
                         bun.Close();
@@ -129,6 +153,37 @@ namespace Forge.Convert
             {
                 try { Directory.Delete(work, true); } catch { }
                 try { if (File.Exists(path + ".forge-tmp")) File.Delete(path + ".forge-tmp"); } catch { }
+            }
+        }
+
+        static bool LzmaBlocks(AssetBundleFile bun)
+        {
+            var bl = bun.BlockAndDirInfo.BlockInfos;
+            return bl.Any(b => b.GetCompressionType() == 1) && bl.All(b => b.GetCompressionType() <= 1);
+        }
+
+        static string CheckName(string name)
+        {
+            if (name.Contains("..") || name.Contains("\\") || Path.IsPathRooted(name))
+                throw new InvalidDataException("bad entry name " + name);
+            return name;
+        }
+
+        static void Extract(Stream s, long len, string to, string name)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            using (var o = File.Create(to)) CopyN(s, o, len, name);
+        }
+
+        static void CopyN(Stream s, Stream o, long len, string what = "block")
+        {
+            var buf = new byte[1 << 20];
+            for (long left = len; left > 0;)
+            {
+                int n = s.Read(buf, 0, (int)Math.Min(buf.Length, left));
+                if (n <= 0) throw new EndOfStreamException(what);
+                o.Write(buf, 0, n);
+                left -= n;
             }
         }
 
