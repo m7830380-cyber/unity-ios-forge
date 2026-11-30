@@ -849,7 +849,8 @@ namespace Forge.Convert
             if (IsNewLayout(bf)) return ConvertNew(bf, pi);
             string name = bf["m_ParsedForm"]["m_Name"].AsString;
             var blob = At.Bytes(bf["compressedBlob"]);
-            var dx = PlatformData(bf, blob, pi);
+            var chunks = PlatformChunks(bf, blob, pi);      // decompressed on demand, two at most held
+            var ents = Entries(chunks);
             var stats = new Stats();
             var plan = new Dictionary<int, Plan>();
             var order = new List<int>();
@@ -871,13 +872,16 @@ namespace Forge.Convert
                             order.Add(bi);
                             try
                             {
-                                pl.Sub = ReadSub(Segment(dx, bi));
+                                if (bi < 0 || bi >= ents.Count) throw new InvalidOperationException($"blob index {bi} of {ents.Count}");
+                                pl.Sub = ReadSub(Seg(chunks, ents[bi]));
                                 if (pl.Sub.GlobalKw.Concat(pl.Sub.LocalKw).Any(InstancingKw.Contains)) { pl.Instancing = true; continue; }
                                 // 2021.2: the blob's cbuffers are partial; layouts/bindings shared by the stage's variants live in m_CommonParameters
                                 pl.P = At.Has(p[prog], "m_CommonParameters")
                                     ? MergeParamsN(p[prog]["m_CommonParameters"], NameMap(p), new ParamsN { Cbs = pl.Sub.Cbs, Binds = pl.Sub.Binds })
                                     : MergeParams(pl.Sub);
                                 pl.Dxbc = PrepDxbc(pl.Sub.Code, pl.P);
+                                pl.Sub.Code = null;     // only the prepared bytecode is needed from here on
+                                if (order.Count % 200 == 0) Trace.Line($"  {name}: prep {order.Count}{Mem.Text()}");
                                 pl.IsVS = DxVS.Contains(t);
                             }
                             catch (Exception ex)
@@ -889,18 +893,23 @@ namespace Forge.Convert
                     }
 
             // translate (HLSLcc is single-threaded per call; shaders are converted in parallel by the caller)
+            Trace.Line($"  {name}: {order.Count} program(s) to translate{Mem.Text()}");
             var segs = new List<byte[]>();
             var results = new Dictionary<int, Result>();
+            int pn = 0;
             foreach (int bi in order)
             {
                 var pl = plan[bi];
+                if (++pn % 50 == 0) Trace.Line($"  {name}: translate {pn}/{order.Count}{Mem.Text()}");
                 if (pl.Instancing) { stats.Instancing++; continue; }
                 if (pl.Failed) { stats.Fail++; continue; }
                 try
                 {
                     if (DumpDir != null) File.WriteAllBytes(Path.Combine(DumpDir, "last.dxbc"), pl.Dxbc);
                     if (DumpDir != null) File.WriteAllText(Path.Combine(DumpDir, "last.txt"), name + " blob " + bi);
-                    if (!TranslateGuarded(pl.Dxbc, out var msl, out var json))
+                    bool tok = TranslateGuarded(pl.Dxbc, out var msl, out var json);
+                    pl.Dxbc = null;
+                    if (!tok)
                     {
                         stats.Fail++;
                         if (stats.Msgs.Count < 20) stats.Msgs.Add($"[{name}] HLSLcc failed for blob {bi}: {Trunc(json, 200)}");

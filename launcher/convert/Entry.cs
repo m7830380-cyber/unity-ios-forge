@@ -20,7 +20,7 @@ namespace Forge.Convert
     public static class Entry
     {
         public const int ConverterVersion = 1;
-        public const string Build = "2026-11-30 chunked";   // shown first in forge-trace.log: which converter the phone ran
+        public const string Build = "2026-11-30 lean-shaders";   // shown first in forge-trace.log: which converter the phone ran
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the

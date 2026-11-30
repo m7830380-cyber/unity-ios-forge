@@ -79,6 +79,9 @@ namespace Forge.Convert
 
         static byte[] Seg(Chunks chunks, (int o, int l, int c) e)
         {
+            if (e.c < 0 || e.c >= chunks.Count) throw new InvalidOperationException($"entry in chunk {e.c} of {chunks.Count}");
+            var d = chunks[e.c];
+            if (e.o < 0 || e.l < 0 || (long)e.o + e.l > d.Length) throw new InvalidOperationException($"entry {e.o}+{e.l} outside chunk {e.c} ({d.Length} bytes)");
             var r = new byte[e.l];
             Buffer.BlockCopy(chunks[e.c], e.o, r, 0, e.l);
             return r;
