@@ -31,3 +31,15 @@ if os.environ.get('MONO_LINE', '2020.3') != '2020.3':
     sub('mono/utils/mono-log-darwin.c', '|| defined(HOST_MACCAT)\n', '|| defined(HOST_MACCAT) || defined(HOST_IOS) /* forge */\n')
     # stdbool turns 'bool' into '_Bool' before the token paste in ICALL_SIG_TYPE_ ## t
     sub('mono/metadata/icall.c', '\tICALL_SIG_TYPE_boolean  = ICALL_SIG_TYPE_bool,\n', '\tICALL_SIG_TYPE_boolean  = ICALL_SIG_TYPE_bool,\n\tICALL_SIG_TYPE__Bool    = ICALL_SIG_TYPE_bool, /* forge */\n')
+    # bdwgc: a thread that ends hands its thread-local free lists back by walking them, and on iOS that walk hits a
+    # bad link and crashes (GC_destroy_thread_local, any Mono-attached thread: Unity workers, the importer). Drop the
+    # lists instead: their objects are unmarked, so the next collection's sweep reclaims them.
+    sub('external/bdwgc/thread_local_alloc.c',
+        '        return_freelists(p -> _freelists[k], GC_obj_kinds[k].ok_freelist);',
+        '        forge_drop_freelists(p -> _freelists[k]); /* forge */')
+    sub('external/bdwgc/thread_local_alloc.c',
+        '        return_freelists(p -> gcj_freelists, (void **)GC_gcjobjfreelist);',
+        '        forge_drop_freelists(p -> gcj_freelists); /* forge */')
+    sub('external/bdwgc/thread_local_alloc.c',
+        '/* We hold the allocator lock.  */\nGC_INNER void GC_destroy_thread_local(GC_tlfs p)',
+        'static void forge_drop_freelists(void **fl) /* forge */\n{\n    int i;\n    for (i = 0; i < TINY_FREELISTS; ++i) fl[i] = (ptr_t)HBLKSIZE;\n}\n\n/* We hold the allocator lock.  */\nGC_INNER void GC_destroy_thread_local(GC_tlfs p)')
