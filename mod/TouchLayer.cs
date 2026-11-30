@@ -248,7 +248,7 @@ namespace ForgeTouch
             {
                 headDumped = true;
                 foreach (var cam in Camera.allCameras)
-                    Debug.Log($"[Forge] cam: {cam.name} tag={cam.tag} enabled={cam.enabled} mask={cam.cullingMask} depth={cam.depth} near={cam.nearClipPlane}");
+                    Debug.Log($"[Forge] cam: {cam.name} tag={cam.tag} enabled={cam.enabled} mask={cam.cullingMask} path={cam.actualRenderingPath} dtm={cam.depthTextureMode}");
                 int n = 0;
                 foreach (var r in FindObjectsOfType<Renderer>(true))
                 {
@@ -256,15 +256,14 @@ namespace ForgeTouch
                     bool inFP = false;
                     for (var t = r.transform; t != null; t = t.parent)
                         if (t.name == "FirstPerson") { inFP = true; break; }
-                    if (inFP || r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly ||
-                        r.name.StartsWith("REF_survivor", StringComparison.OrdinalIgnoreCase))
+                    if (inFP && r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly && r.enabled)
                     {
-                        string sh = r.sharedMaterial != null && r.sharedMaterial.shader != null ? r.sharedMaterial.shader.name : "null";
-                        Debug.Log($"[Forge] head-probe: {r.name} fp={inFP} enabled={r.enabled} cast={r.shadowCastingMode} layer={r.gameObject.layer} shader={sh}");
-                        if (++n >= 100) break;
+                        r.enabled = false;
+                        Debug.Log($"[Forge] disabled FP ShadowsOnly: {r.name}");
+                        n++;
                     }
                 }
-                if (n == 0) Debug.Log("[Forge] head-probe: no matching renderers");
+                if (n == 0) Debug.Log("[Forge] head-probe: no FP ShadowsOnly renderers");
             }
             float dt = Time.unscaledDeltaTime;
             if (dt > 0) fpsSmooth = fpsSmooth <= 0 ? 1f / dt : Mathf.Lerp(fpsSmooth, 1f / dt, 0.05f);
