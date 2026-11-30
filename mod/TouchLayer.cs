@@ -85,9 +85,13 @@ namespace ForgeTouch
         {
             if (c == null) return;
             int id = c.GetInstanceID();
-            if (preCullCams.Count < 10 && preCullCams.Add(id))
+            if (preCullCams.Count < 12 && preCullCams.Add(id))
             {
-                Debug.Log($"[Forge] Camera.onPreCull: {c.name} tag={c.tag} id={id} mask={c.cullingMask}");
+                var comps = c.GetComponents<Component>();
+                var names = new string[comps.Length];
+                for (int i = 0; i < comps.Length; i++)
+                    names[i] = comps[i] != null ? comps[i].GetType().Name : "null";
+                Debug.Log($"[Forge] Camera.onPreCull: {c.name} tag={c.tag} id={id} mask={c.cullingMask} pos={c.transform.position} near={c.nearClipPlane} rt={(c.targetTexture != null ? c.targetTexture.name : "null")} comps=[{string.Join(",", names)}]");
                 if (c.CompareTag("MainCamera") && c.name != "PostCamera")
                 {
                     headDumpAt = Time.unscaledTime + 2f;
