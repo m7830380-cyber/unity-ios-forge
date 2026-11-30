@@ -34,9 +34,6 @@ namespace ForgeTouch
         string toast;
         float toastUntil, lastUiTouch, reAutoAt = -1, fpsSmooth, saveAt = -1, quitAt = -1;
         int lastW, lastH;
-        readonly HashSet<int> preCullCams = new HashSet<int>();
-        float headDumpAt = -1f;
-        bool headDumped;
         Color accent = new Color(0.545f, 0.361f, 0.965f);
 
         class Finger
@@ -78,31 +75,6 @@ namespace ForgeTouch
             VInput.VMousePosition = new Vector3(Screen.width / 2f, Screen.height / 2f, 0);
             ApplyOrientation();
             lastW = Screen.width; lastH = Screen.height;
-            Camera.onPreCull += OnPreCullProbe;
-        }
-
-        void OnPreCullProbe(Camera c)
-        {
-            if (c == null) return;
-            int id = c.GetInstanceID();
-            if (preCullCams.Count < 12 && preCullCams.Add(id))
-            {
-                var comps = c.GetComponents<Component>();
-                var names = new string[comps.Length];
-                for (int i = 0; i < comps.Length; i++)
-                    names[i] = comps[i] != null ? comps[i].GetType().Name : "null";
-                Debug.Log($"[Forge] Camera.onPreCull: {c.name} tag={c.tag} id={id} mask={c.cullingMask} pos={c.transform.position} near={c.nearClipPlane} rt={(c.targetTexture != null ? c.targetTexture.name : "null")} comps=[{string.Join(",", names)}]");
-                if (c.CompareTag("MainCamera") && c.name != "PostCamera")
-                {
-                    headDumpAt = Time.unscaledTime + 2f;
-                    headDumped = false;
-                }
-            }
-        }
-
-        void OnDestroy()
-        {
-            Camera.onPreCull -= OnPreCullProbe;
         }
 
         bool PlayMode => IosCursor.LockState != CursorLockMode.None || !IosCursor.Visible;
@@ -248,18 +220,6 @@ namespace ForgeTouch
             }
             if (saveAt > 0 && Time.unscaledTime >= saveAt) { saveAt = -1; layout.Save(); }
             if (quitAt > 0 && Time.unscaledTime >= quitAt) Environment.Exit(0);
-            if (!headDumped && headDumpAt > 0f && Time.unscaledTime >= headDumpAt)
-            {
-                headDumped = true;
-                foreach (var mb in FindObjectsOfType<MonoBehaviour>(true))
-                {
-                    if (mb.GetType().Name == "SSAOPro" && mb.enabled)
-                    {
-                        mb.enabled = false;
-                        Debug.Log("[Forge] disabled SSAOPro");
-                    }
-                }
-            }
             float dt = Time.unscaledDeltaTime;
             if (dt > 0) fpsSmooth = fpsSmooth <= 0 ? 1f / dt : Mathf.Lerp(fpsSmooth, 1f / dt, 0.05f);
 
