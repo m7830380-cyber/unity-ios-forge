@@ -69,6 +69,17 @@ namespace Forge.Convert
             var dst = ValueBuilder.DefaultValueFieldFromTemplate(dstTemplates[typeId]);
             CopyInto(src, dst);
             if (typeId == (int)AssetClassID.BuildSettings && At.Has(dst, "m_Version")) At.SetStr(dst["m_Version"], DstVersion);
+            // 2021.2.x moved a material's keywords from one space-separated string (m_ShaderKeywords) to a list
+            // (m_ValidKeywords); matched by name they'd be lost (no alpha test, normal maps, emission, ...).
+            if (typeId == (int)AssetClassID.Material && At.Has(src, "m_ShaderKeywords") && At.Has(dst, "m_ValidKeywords") &&
+                At.Items(dst["m_ValidKeywords"]).Count == 0)
+            {
+                var kw = (src["m_ShaderKeywords"].AsString ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                var vec = dst["m_ValidKeywords"];
+                var items = new List<AssetTypeValueField>();
+                foreach (var k in kw.Distinct()) { var it = At.NewItem(vec); At.SetStr(it, k); items.Add(it); }
+                At.SetItems(vec, items);
+            }
             return dst.WriteToByteArray(false);
         }
 
