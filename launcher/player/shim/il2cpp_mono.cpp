@@ -417,9 +417,17 @@ API int forge_convert_run (int argc, const char **argv)
 		rc = convert_in (g_domain, argc, argv);
 	} else {
 		mono_domain_set (child, 0);
+#if FORGE_MONO_NEW
+		// The 2021+ Mono (Boehm) crashes in its thread-exit path (return_freelists) when a thread that converted
+		// ends, and unloading the domain aborts the importer's worker threads. So the import domain is kept: its
+		// workers stay parked in it for the life of the process, and the importer may use several of them.
+		setenv ("FORGE_IMPORT_DOMAIN_KEPT", "1", 1);
+#endif
 		rc = convert_in (child, argc, argv);
 		mono_domain_set (g_domain, 0);
+#if !FORGE_MONO_NEW
 		mono_domain_unload (child);
+#endif
 		mono_gc_collect (mono_gc_max_generation ());
 	}
 	pthread_mutex_unlock (&g_convert_lock);
