@@ -251,18 +251,12 @@ namespace ForgeTouch
             if (!headDumped && headDumpAt > 0f && Time.unscaledTime >= headDumpAt)
             {
                 headDumped = true;
-                var mc = Camera.main;
-                if (mc != null)
-                    Debug.Log($"[Forge] mc: {mc.name} pos={mc.transform.position} parent={(mc.transform.parent != null ? mc.transform.parent.name : "null")} fov={mc.fieldOfView} near={mc.nearClipPlane}");
-                foreach (var smr in FindObjectsOfType<SkinnedMeshRenderer>(true))
+                foreach (var mb in FindObjectsOfType<MonoBehaviour>(true))
                 {
-                    if (!smr.gameObject.activeInHierarchy) continue;
-                    Transform fp = null;
-                    for (var t = smr.transform; t != null; t = t.parent)
-                        if (t.name == "FirstPerson") { fp = t; break; }
-                    if (fp != null && (smr.name == "REF_survivor_upperBody" || smr.name == "REF_survivor_head"))
+                    if (mb.GetType().Name == "SSAOPro" && mb.enabled)
                     {
-                        Debug.Log($"[Forge] fp-smr: {smr.name} fpPos={fp.position} bCenter={smr.bounds.center} bSize={smr.bounds.size} root={(smr.rootBone != null ? smr.rootBone.name + "@" + smr.rootBone.position : "null")} bones={(smr.bones != null ? smr.bones.Length : 0)}");
+                        mb.enabled = false;
+                        Debug.Log("[Forge] disabled SSAOPro");
                     }
                 }
             }
