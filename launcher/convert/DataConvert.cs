@@ -243,10 +243,18 @@ namespace Forge.Convert
             string srcRess = src + ".resS";
             var streamed = new List<Item>();
             var inline = new List<Item>();
+            string fn = Path.GetFileName(src);
+            int nAll = file.AssetInfos.Count, nScan = 0;
+            Trace.Line($"  {fn}: {nAll} objects, scanning textures/meshes{Mem.Text()}");
             foreach (var info in file.AssetInfos)
             {
                 int t = info.TypeId;
                 if (!Streamed.Contains(t)) continue;
+                if (++nScan % 200 == 0)
+                {
+                    Trace.Line($"  {fn}: scanned {nScan} textures/meshes{Mem.Text()}");
+                    progress?.Invoke($"{fn}: reading textures ({nScan})", -1);
+                }
                 if (t == (int)AssetClassID.Mesh && !mig.Differs(t))
                 {
                     // read just the trailing m_StreamData of the raw object (meshes are big: no full typetree round trip)
@@ -270,6 +278,8 @@ namespace Forge.Convert
 
             // inline textures: transcode in parallel, in memory-bounded batches
             int done = 0, total = inline.Count + streamed.Count(i => i.Convert);
+            Trace.Line($"  {fn}: {inline.Count} inline, {streamed.Count} streamed ({streamed.Sum(i => i.Size) >> 20} MB), {total} to convert{Mem.Text()}");
+            progress?.Invoke($"{fn}: textures 0/{total}", -1);
             foreach (var batch in Batches(inline, it => At.Bytes(it.Bf["image data"]).Length))
             {
                 Workers.ForEach(batch, threads, Huge, it => TranscodeItem(it, At.Bytes(it.Bf["image data"])));
@@ -290,6 +300,7 @@ namespace Forge.Convert
             {
                 foreach (var batch in Batches(streamed, it => it.Size))
                 {
+                    Trace.Line($"  {fn}: batch of {batch.Count} ({batch.Sum(i => i.Size) >> 20} MB){Mem.Text()}");
                     foreach (var it in batch)
                     {
                         input.Seek(it.Offset, SeekOrigin.Begin);

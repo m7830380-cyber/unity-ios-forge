@@ -45,6 +45,8 @@ namespace Forge.Convert
         public static void Convert(string path, DataConvert conv, string work, Action<string, float> progress)
         {
             if (Directory.Exists(work)) Directory.Delete(work, true);
+            Trace.Line($"bundle {path}: {new FileInfo(path).Length >> 20} MB, unpacking");
+            progress?.Invoke("unpacking", -1);
             string inDir = Path.Combine(work, "in"), outDir = Path.Combine(work, "out");
             Directory.CreateDirectory(inDir);
             Directory.CreateDirectory(outDir);
@@ -97,6 +99,7 @@ namespace Forge.Convert
                     break;
                 }
                 if (plain != path) File.Delete(plain);
+                Trace.Line($"bundle {Path.GetFileName(path)}: {nodes.Count} file(s): " + string.Join(", ", nodes.Select(n => $"{n.Name} {new FileInfo(Path.Combine(inDir, n.Name)).Length >> 20} MB")));
 
                 // serialized files (node flag 4) get converted; .resS / .resource follow them
                 string bn = Path.GetFileName(path);
