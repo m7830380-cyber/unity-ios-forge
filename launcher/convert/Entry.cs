@@ -20,7 +20,7 @@ namespace Forge.Convert
     public static class Entry
     {
         public const int ConverterVersion = 1;
-        public const string Build = "2026-11-30 lean-shaders";   // shown first in forge-trace.log: which converter the phone ran
+        public const string Build = "2026-11-30 resume-fix";   // shown first in forge-trace.log: which converter the phone ran
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
@@ -251,14 +251,18 @@ namespace Forge.Convert
             {
                 // resuming an import that stopped: a file whose source is gone was converted completely (the source is
                 // deleted only after its output is written); check that output, convert everything else again
+                // Every output here comes from this game's current import (an import starts from an empty game folder)
+                // and is moved into place only once complete: an intact one is kept even if its source is still there.
                 var done = new List<string>();
                 foreach (var f in Directory.GetFiles(outData).Select(Path.GetFileName))
                 {
-                    if (!DataConvert.IsPlayerFile(f) || File.Exists(Path.Combine(data, f))) continue;
+                    if (!DataConvert.IsPlayerFile(f)) continue;
                     string bad = CheckSerialized(Path.Combine(outData, f));
-                    if (bad != null) throw new UserError($"{f} from the last run is damaged ({bad}) and its source is gone: import the zip again.");
-                    done.Add(f);
+                    bool src = File.Exists(Path.Combine(data, f));
+                    if (bad != null && !src) throw new UserError($"{f} from the last run is damaged ({bad}) and its source is gone: import the zip again.");
+                    if (bad == null) done.Add(f);
                 }
+                files = files.Where(f => !done.Contains(f)).ToList();
                 Native.Log($"resuming: {done.Count} file(s) already converted and intact, {files.Count} to go");
                 if (files.Count == 0 && done.Count == 0) throw new UserError("Nothing left of the last import to resume: import the zip again.");
             }
@@ -288,7 +292,7 @@ namespace Forge.Convert
                     report.Add("StreamingAssets has AssetBundles: they are not converted yet (Windows shaders/textures inside)");
                     warnings++;
                 }
-                Directory.Move(sa, Path.Combine(outData, "Raw"));
+                if (!Directory.Exists(Path.Combine(outData, "Raw"))) Directory.Move(sa, Path.Combine(outData, "Raw"));
             }
             // remaining audio streams that belong to no converted file
             foreach (var res in Directory.GetFiles(data, "*.resource"))
@@ -301,6 +305,8 @@ namespace Forge.Convert
             File.WriteAllLines(Path.Combine(gameDir, "convert-report.txt"), report);
             if (resume) report.Insert(0, "resumed after an interrupted import: the problems of the files converted before are not listed");
             WriteInfo(gameDir, g, "ready", warnings, $"shaders {conv.ShaderCount} ({conv.ShaderFailures} with failed programs), textures {conv.TextureCount}", null);
+            File.WriteAllText(Path.Combine(gameDir, CompleteMark), DateTime.Now.ToString("yyyy-MM-dd HH:mm"));
+            DeleteLeftovers(L, g.Id);   // this import is complete: any unzipped copy of the game left behind is stale
             Native.Log($"done: {conv.ShaderCount} shaders ({conv.ShaderFailures} with failed programs), {conv.TextureCount} textures, {warnings} warnings");
             foreach (var r in report.Take(30)) Native.Log("  " + r);
             Native.Progress("Done", 1);
@@ -332,6 +338,18 @@ namespace Forge.Convert
         /// Continues an import that stopped (crash, app closed): the unzipped game is still in its staging folder
         /// (Games/.import-*/raw) minus the files already converted, which are in the game's Data folder.
         /// (staging folder, its <Name>_Data) of an interrupted import of this game, or null
+        const string CompleteMark = ".data-complete";   // written once all player data of the import is converted
+
+        static void DeleteLeftovers(Launcher L, string id)
+        {
+            for (var left = FindLeftover(L, Path.Combine(L.Games, id)); left != null; left = FindLeftover(L, Path.Combine(L.Games, id)))
+            {
+                Native.Log($"removing the stale unzipped copy {Path.GetFileName(left.Value.staging)}");
+                TryDeleteDir(left.Value.staging);
+                if (Directory.Exists(left.Value.staging)) break;
+            }
+        }
+
         static (string staging, string data)? FindLeftover(Launcher L, string gameDir)
         {
             string id = Path.GetFileName(gameDir);
@@ -392,7 +410,9 @@ namespace Forge.Convert
             // assemblies can't complete it, and marking it ready would start a game with missing scenes
             string was = Json.Str(info, "status");
             // leftovers of an interrupted import (even one a Re-convert already marked ready): finish that import
-            var left = FindLeftover(L, gameDir);
+            // (a game whose data conversion completed never resumes: leftovers then are stale copies, removed)
+            if (File.Exists(Path.Combine(gameDir, CompleteMark))) DeleteLeftovers(L, Path.GetFileName(gameDir));
+            var left = File.Exists(Path.Combine(gameDir, CompleteMark)) ? null : FindLeftover(L, gameDir);
             if (left != null || (was != "ready" && was != "incomplete")) return Resume(L, gameDir, info, left);
             var g = new GameInfo
             {
