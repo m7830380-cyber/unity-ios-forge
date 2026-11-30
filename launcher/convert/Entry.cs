@@ -22,7 +22,26 @@ namespace Forge.Convert
         public const int ConverterVersion = 1;
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
+        /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
+        /// 2021+ Mono, whose overflow kills the app with no trace. The work runs on a 64 MB thread instead, which parks
+        /// afterwards rather than exiting (a thread exit can crash the 2021+ Mono's GC).
         public static int Run(string[] args)
+        {
+            int rc = 1;
+            var done = new System.Threading.ManualResetEvent(false);
+            var t = new System.Threading.Thread(() =>
+            {
+                try { rc = RunHere(args); }
+                catch (Exception e) { Native.Log("FAILED: " + e); }
+                finally { done.Set(); }
+                System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
+            }, 64 << 20) { IsBackground = true, Name = "forge-convert" };
+            t.Start();
+            done.WaitOne();
+            return rc;
+        }
+
+        static int RunHere(string[] args)
         {
             var opt = new Dictionary<string, string>();
             var pos = new List<string>();

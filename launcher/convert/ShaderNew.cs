@@ -351,9 +351,11 @@ namespace Forge.Convert
         {
             string name = bf["m_ParsedForm"]["m_Name"].AsString;
             var chunks = PlatformChunks(bf, At.Bytes(bf["compressedBlob"]), pi);
+            Trace.Line($"  {name}: {chunks.Count} chunk(s), {chunks.Sum(c => (long)c.Length) >> 20} MB{Mem.Text()}");
             var ents = Entries(chunks);
             var stats = new Stats();
             var layouts = SharedLayouts(bf, chunks, ents, name, stats.Msgs);
+            Trace.Line($"  {name}: {ents.Count} entries, {layouts.Count} shared layouts");
             var keymap = new Dictionary<(int, int, string, long, long), string>();
             var byDigest = new Dictionary<string, string>();
             var plans = new List<PlanN>();
@@ -386,6 +388,7 @@ namespace Forge.Convert
                                 if (keymap.ContainsKey(ck)) continue;
                                 string key = "k" + keymap.Count;
                                 keymap[ck] = key;
+                                if (keymap.Count % 200 == 0) Trace.Line($"  {name}: prep {keymap.Count}{Mem.Text()}");
                                 try
                                 {
                                     var mp = MergeParamsN(pr["m_CommonParameters"], names, pbi >= 0 ? ReadParamsN(Seg(chunks, ents[(int)pbi])) : null);
@@ -411,10 +414,13 @@ namespace Forge.Convert
                 }
             }
 
+            Trace.Line($"  {name}: {plans.Count} program(s) to translate{Mem.Text()}");
             var segs = new List<byte[]>();
             var results = new Dictionary<string, (int code, int par)>();
+            int pn = 0;
             foreach (var pl in plans)
             {
+                if (++pn % 50 == 0) Trace.Line($"  {name}: translate {pn}/{plans.Count}{Mem.Text()}");
                 try
                 {
                     if (!TranslateGuarded(pl.Dxbc, out var msl, out var json))

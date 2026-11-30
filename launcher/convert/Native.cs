@@ -52,6 +52,8 @@ namespace Forge
 
         public static byte[] Lz4Decompress(byte[] src, int offset, int length, int decompressedLength)
         {
+            if (offset < 0 || length < 0 || decompressedLength < 0 || (long)offset + length > src.Length)
+                throw new InvalidOperationException($"LZ4: block {offset}+{length} outside the {src.Length}-byte blob");
             var dst = new byte[decompressedLength];
             if (length == 0 && decompressedLength == 0) return dst;
             int n;

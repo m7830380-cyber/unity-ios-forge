@@ -21,7 +21,7 @@ namespace Forge.Convert
             lock (gate)
                 for (; started < n; started++)
                 {
-                    var t = new Thread(Loop, 4 << 20) { IsBackground = true, Name = "forge-conv-" + started };
+                    var t = new Thread(Loop, 16 << 20) { IsBackground = true, Name = "forge-conv-" + started };
                     t.Start();
                 }
         }
