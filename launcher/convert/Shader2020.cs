@@ -17,6 +17,9 @@ namespace Forge.Convert
     public sealed partial class Shader2020
     {
         const int SubVersion = 201806140;
+        // 2021.2 keeps the 2020 asset layout but its blob format (202012090) drops the separate local-keyword list
+        const int SubNoLocalKw = 202012090;
+        int refSubVersion = SubVersion;   // measured from the player's own Metal shaders
         const int PlatformD3D11 = 4, PlatformMetal = 14;
         const int MetalVS = 23, MetalFS = 24;
         const uint HlslccFlags = 0x20000 | 0x80000;   // TRANSLATE_MATRICES | METAL_SHADOW_SAMPLER_LINEAR
@@ -185,7 +188,7 @@ namespace Forge.Convert
             var s = new Sub { Version = r.I(), Type = r.I() };
             for (int i = 0; i < 4; i++) s.StatsV[i] = r.I();
             int n = r.I(); for (int i = 0; i < n; i++) s.GlobalKw.Add(r.S());
-            n = r.I(); for (int i = 0; i < n; i++) s.LocalKw.Add(r.S());
+            if (s.Version < SubNoLocalKw) { n = r.I(); for (int i = 0; i < n; i++) s.LocalKw.Add(r.S()); }
             n = r.I(); s.Code = r.Bytes(n); r.Align();
             s.SourceMap = r.I();
             n = r.I(); for (int i = 0; i < n; i++) s.Channels.Add((r.I(), r.I()));
@@ -200,7 +203,9 @@ namespace Forge.Convert
             var w = new W();
             w.I(s.Version); w.I(s.Type);
             foreach (var x in s.StatsV) w.I(x);
-            foreach (var kws in new[] { s.GlobalKw, s.LocalKw }) { w.I(kws.Count); foreach (var k in kws) w.S(k); }
+            if (s.Version < SubNoLocalKw)
+                foreach (var kws in new[] { s.GlobalKw, s.LocalKw }) { w.I(kws.Count); foreach (var k in kws) w.S(k); }
+            else { var kws = s.GlobalKw.Concat(s.LocalKw).ToList(); w.I(kws.Count); foreach (var k in kws) w.S(k); }
             w.I(s.Code.Length); w.Raw(s.Code); w.Align();
             w.I(s.SourceMap); w.I(s.Channels.Count);
             foreach (var (a, b) in s.Channels) { w.I(a); w.I(b); }
@@ -804,7 +809,9 @@ namespace Forge.Convert
                             foreach (var e in At.Items(p[prog]["m_SubPrograms"]))
                             {
                                 tiers.Add((int)At.Num(e["m_ShaderHardwareTier"]));
-                                var code = ReadSub(Segment(data, (int)At.Num(e["m_BlobIndex"]))).Code;
+                                var rs = ReadSub(Segment(data, (int)At.Num(e["m_BlobIndex"])));
+                                refSubVersion = rs.Version;
+                                var code = rs.Code;
                                 int inc = IndexOf(code, Encoding.ASCII.GetBytes("#include"));
                                 if (inc < 0) continue;
                                 var h = new byte[inc];
@@ -817,7 +824,7 @@ namespace Forge.Convert
             if (heads.Count == 1) CodeHeader = heads.Values.First();
             else if (heads.Count > 1) Native.Log($"reference: {heads.Count} different Metal code headers, using the first");
             if (heads.Count > 1) CodeHeader = heads.Values.First();
-            Native.Log($"Metal reference: tiers {string.Join(",", Tiers)}, code header {(CodeHeader == null ? "none" : CodeHeader.Length + " bytes")}");
+            Native.Log($"Metal reference: blob {refSubVersion}, tiers {string.Join(",", Tiers)}, code header {(CodeHeader == null ? "none" : CodeHeader.Length + " bytes")}");
         }
 
         byte[] MetalCode(byte[] msl)
@@ -903,7 +910,7 @@ namespace Forge.Convert
                     var (smap, ch) = pl.IsVS ? VertexChannels(refl) : (pl.Sub.SourceMap, new List<(int, int)>());
                     var msub = new Sub
                     {
-                        Version = SubVersion, Type = pl.IsVS ? MetalVS : MetalFS, StatsV = (int[])pl.Sub.StatsV.Clone(),
+                        Version = refSubVersion, Type = pl.IsVS ? MetalVS : MetalFS, StatsV = (int[])pl.Sub.StatsV.Clone(),
                         GlobalKw = pl.Sub.GlobalKw, LocalKw = pl.Sub.LocalKw, Code = MetalCode(Encoding.UTF8.GetBytes(mslText)),
                         SourceMap = smap, Channels = ch, Cbs = cbs, Binds = binds,
                     };
