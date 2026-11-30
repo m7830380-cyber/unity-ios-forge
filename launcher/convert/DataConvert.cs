@@ -41,7 +41,9 @@ namespace Forge.Convert
             // The 2021+ engines' Mono (unity-*-mbe) crashes in Boehm's thread-exit path (return_freelists) when a thread that
             // did conversion work ends: thread-pool threads retiring mid-import, and the workers when the import AppDomain
             // is unloaded. Only the 2020.3 Mono survives that, so the newer engines convert on the calling thread.
-            if (!(targetUnity ?? "").StartsWith("2020.", StringComparison.Ordinal)) threads = 1;
+            // Engines whose shim keeps the import domain (FORGE_IMPORT_DOMAIN_KEPT) never end the workers: full speed there.
+            if (!(targetUnity ?? "").StartsWith("2020.", StringComparison.Ordinal)
+                && Environment.GetEnvironmentVariable("FORGE_IMPORT_DOMAIN_KEPT") != "1") threads = 1;
             if (int.TryParse(Environment.GetEnvironmentVariable("FORGE_CONVERT_THREADS"), out int t) && t > 0) threads = Math.Min(t, 8);
             Trace.Open();
             Trace.Line($"engine {targetUnity}, {threads} conversion thread(s)");

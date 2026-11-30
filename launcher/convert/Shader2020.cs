@@ -35,7 +35,7 @@ namespace Forge.Convert
 
         // Crash guard: a native crash in HLSLcc takes the whole app down (no separate process on the phone). The program
         // being translated is recorded first; the next import finds the record and skips that program.
-        static string inflightFile, skipFile;
+        static string inflightFile, skipFile;   // in-flight records: one per converting thread
         static readonly HashSet<string> skip = new HashSet<string>();
 
         public static void SetupCrashGuard(string dir)
@@ -44,11 +44,11 @@ namespace Forge.Convert
             skipFile = Path.Combine(dir, ".hlslcc-skip");
             try
             {
-                if (File.Exists(inflightFile))
+                foreach (var f in Directory.GetFiles(dir, ".hlslcc-inflight*"))
                 {
-                    string h = File.ReadAllText(inflightFile).Trim();
+                    string h = File.ReadAllText(f).Trim();
                     if (h.Length > 0) File.AppendAllText(skipFile, h + "\n");
-                    File.Delete(inflightFile);
+                    File.Delete(f);
                     Native.Log("the last import crashed in HLSLcc: that shader program will be skipped");
                 }
                 if (File.Exists(skipFile))
@@ -66,9 +66,10 @@ namespace Forge.Convert
         {
             string h = inflightFile != null ? Hash(dxbc) : null;
             if (h != null && skip.Contains(h)) { msl = null; json = "{\"ok\":0,\"err\":\"skipped: crashed HLSLcc before\",\"refl\":[]}"; return false; }
-            if (h != null) File.WriteAllText(inflightFile, h);
+            string f = h != null ? inflightFile + "-" + System.Threading.Thread.CurrentThread.ManagedThreadId : null;
+            if (h != null) File.WriteAllText(f, h);
             bool ok = Native.Translate(dxbc, HlslccFlags, out msl, out json);
-            if (h != null) File.Delete(inflightFile);
+            if (h != null) File.Delete(f);
             return ok;
         }
         public byte[] CodeHeader;
