@@ -247,19 +247,21 @@ namespace ForgeTouch
             if (!headDumped && headDumpAt > 0f && Time.unscaledTime >= headDumpAt)
             {
                 headDumped = true;
+                foreach (var cam in Camera.allCameras)
+                    Debug.Log($"[Forge] cam: {cam.name} tag={cam.tag} enabled={cam.enabled} mask={cam.cullingMask} depth={cam.depth} near={cam.nearClipPlane}");
                 int n = 0;
                 foreach (var r in FindObjectsOfType<Renderer>(true))
                 {
-                    string rn = r.name;
-                    if (r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly ||
-                        rn.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        rn.IndexOf("teeth", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        rn.IndexOf("mouth", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        rn.IndexOf("tongue", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        rn.IndexOf("hair", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (!r.gameObject.activeInHierarchy) continue;
+                    bool inFP = false;
+                    for (var t = r.transform; t != null; t = t.parent)
+                        if (t.name == "FirstPerson") { inFP = true; break; }
+                    if (inFP || r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly ||
+                        r.name.StartsWith("REF_survivor", StringComparison.OrdinalIgnoreCase))
                     {
-                        Debug.Log($"[Forge] head-probe: {rn} enabled={r.enabled} active={r.gameObject.activeInHierarchy} cast={r.shadowCastingMode} layer={r.gameObject.layer}");
-                        if (++n >= 30) break;
+                        string sh = r.sharedMaterial != null && r.sharedMaterial.shader != null ? r.sharedMaterial.shader.name : "null";
+                        Debug.Log($"[Forge] head-probe: {r.name} fp={inFP} enabled={r.enabled} cast={r.shadowCastingMode} layer={r.gameObject.layer} shader={sh}");
+                        if (++n >= 100) break;
                     }
                 }
                 if (n == 0) Debug.Log("[Forge] head-probe: no matching renderers");
