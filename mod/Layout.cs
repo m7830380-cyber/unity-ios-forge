@@ -39,6 +39,7 @@ namespace ForgeTouch
         public string pointer = "direct";        // menus: direct (tap where you touch) | trackpad (drag a cursor)
         public float pointerSpeed = 1.6f;
         public string orientation = "landscape"; // landscape | portrait | auto
+        public string screenFill = "native";     // native | fill | fullrect
         public int menuCorner;                   // menu button: 0 top right, 1 top left
         public List<Control> controls = new List<Control>();
         public List<Control> portraitControls = new List<Control>();   // empty: portrait uses `controls`
@@ -100,6 +101,7 @@ namespace ForgeTouch
             if (portraitControls == null) portraitControls = new List<Control>();
             if (string.IsNullOrEmpty(pointer)) pointer = "direct";
             if (string.IsNullOrEmpty(orientation)) orientation = "landscape";
+            if (string.IsNullOrEmpty(screenFill)) screenFill = "native";
             if (pointerSpeed <= 0) pointerSpeed = 1.6f;
             if (lookSensitivity <= 0) lookSensitivity = 1f;
             if (version < 2) { snap = true; version = 2; }

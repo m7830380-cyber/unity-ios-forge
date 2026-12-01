@@ -204,6 +204,49 @@ namespace ForgeTouch
         }
 
         // ---- per frame ----------------------------------------------------------------------------
+        readonly Dictionary<int, float> baseCamZoom = new Dictionary<int, float>();
+        readonly Dictionary<int, float> appliedCamZoom = new Dictionary<int, float>();
+
+        void LateUpdate()
+        {
+            if (layout == null) return;
+            string mode = layout.screenFill;
+            bool zoom = mode == "fill";
+            bool full = zoom || mode == "fullrect";
+            if (!full && baseCamZoom.Count == 0) return;
+
+            float aspect = (float)Screen.width / Math.Max(1, Screen.height);
+            float k = zoom && aspect > 1.79f ? (16f / 9f) / aspect : 1f;
+
+            foreach (var cam in Camera.allCameras)
+            {
+                if (cam == null || cam.targetTexture != null) continue;
+                int id = cam.GetInstanceID();
+                if (full) cam.rect = new Rect(0f, 0f, 1f, 1f);
+
+                float cur = cam.orthographic ? cam.orthographicSize : cam.fieldOfView;
+                if (k < 0.999f)
+                {
+                    if (!baseCamZoom.ContainsKey(id) || (appliedCamZoom.TryGetValue(id, out float prev) && Mathf.Abs(cur - prev) > 0.05f))
+                        baseCamZoom[id] = cur;
+                    float baseVal = baseCamZoom[id];
+                    float target = cam.orthographic
+                        ? baseVal * k
+                        : Mathf.Rad2Deg * 2f * Mathf.Atan(Mathf.Tan(baseVal * Mathf.Deg2Rad * 0.5f) * k);
+                    if (cam.orthographic) cam.orthographicSize = target;
+                    else cam.fieldOfView = target;
+                    appliedCamZoom[id] = target;
+                }
+                else if (baseCamZoom.TryGetValue(id, out float orig))
+                {
+                    if (cam.orthographic) cam.orthographicSize = orig;
+                    else cam.fieldOfView = orig;
+                    baseCamZoom.Remove(id);
+                    appliedCamZoom.Remove(id);
+                }
+            }
+        }
+
         void Update()
         {
             if (Screen.width != lastW || Screen.height != lastH)
@@ -900,6 +943,11 @@ namespace ForgeTouch
                 int oi = Math.Max(0, Array.IndexOf(ors, layout.orientation));
                 int no = Segmented(oi, new[] { "Landscape", "Portrait", "Auto-rotate" });
                 if (no != oi) { layout.orientation = ors[no]; ApplyOrientation(); changed = true; }
+                GUILayout.Label("Screen aspect", sLabel);
+                string[] fills = { "native", "fill", "fullrect" };
+                int fi = Math.Max(0, Array.IndexOf(fills, layout.screenFill));
+                int nf = Segmented(fi, new[] { "Native", "Fill (zoom)", "Full rect" });
+                if (nf != fi) { layout.screenFill = fills[nf]; changed = true; }
                 bool sf = Switch("Show FPS counter", layout.showFps);
                 if (sf != layout.showFps) { layout.showFps = sf; changed = true; }
                 GUILayout.BeginHorizontal();
