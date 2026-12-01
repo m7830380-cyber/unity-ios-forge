@@ -206,23 +206,55 @@ namespace ForgeTouch
         // ---- per frame ----------------------------------------------------------------------------
         readonly Dictionary<int, float> baseCamZoom = new Dictionary<int, float>();
         readonly Dictionary<int, float> appliedCamZoom = new Dictionary<int, float>();
+        Camera clearCam;
+        bool wasPillarboxed;
 
         void LateUpdate()
         {
             if (layout == null) return;
             string mode = layout.screenFill;
+            bool box169 = mode == "16:9";
             bool zoom = mode == "fill";
             bool full = zoom || mode == "fullrect";
-            if (!full && baseCamZoom.Count == 0) return;
+
+            if (clearCam == null && box169)
+            {
+                var go = new GameObject("ForgeClearCam");
+                DontDestroyOnLoad(go);
+                clearCam = go.AddComponent<Camera>();
+                clearCam.cullingMask = 0;
+                clearCam.clearFlags = CameraClearFlags.SolidColor;
+                clearCam.backgroundColor = Color.black;
+                clearCam.depth = -100f;
+            }
+            if (clearCam != null) clearCam.enabled = box169;
+
+            if (!box169 && !full && !wasPillarboxed && baseCamZoom.Count == 0) return;
 
             float aspect = (float)Screen.width / Math.Max(1, Screen.height);
             float k = zoom && aspect > 1.79f ? (16f / 9f) / aspect : 1f;
+            Rect r169 = new Rect(0f, 0f, 1f, 1f);
+            if (box169)
+            {
+                const float target169 = 16f / 9f;
+                if (aspect > target169 + 0.01f)
+                {
+                    float rw = target169 / aspect;
+                    r169 = new Rect((1f - rw) * 0.5f, 0f, rw, 1f);
+                }
+                else if (aspect < target169 - 0.01f)
+                {
+                    float rh = aspect / target169;
+                    r169 = new Rect(0f, (1f - rh) * 0.5f, 1f, rh);
+                }
+            }
 
             foreach (var cam in Camera.allCameras)
             {
-                if (cam == null || cam.targetTexture != null) continue;
+                if (cam == null || cam == clearCam || cam.targetTexture != null) continue;
                 int id = cam.GetInstanceID();
-                if (full) cam.rect = new Rect(0f, 0f, 1f, 1f);
+                if (box169) cam.rect = r169;
+                else if (full || wasPillarboxed) cam.rect = new Rect(0f, 0f, 1f, 1f);
 
                 float cur = cam.orthographic ? cam.orthographicSize : cam.fieldOfView;
                 if (k < 0.999f)
@@ -245,6 +277,7 @@ namespace ForgeTouch
                     appliedCamZoom.Remove(id);
                 }
             }
+            wasPillarboxed = box169;
         }
 
         void Update()
@@ -944,9 +977,9 @@ namespace ForgeTouch
                 int no = Segmented(oi, new[] { "Landscape", "Portrait", "Auto-rotate" });
                 if (no != oi) { layout.orientation = ors[no]; ApplyOrientation(); changed = true; }
                 GUILayout.Label("Screen aspect", sLabel);
-                string[] fills = { "native", "fill", "fullrect" };
+                string[] fills = { "native", "16:9", "fill", "fullrect" };
                 int fi = Math.Max(0, Array.IndexOf(fills, layout.screenFill));
-                int nf = Segmented(fi, new[] { "Native", "Fill (zoom)", "Full rect" });
+                int nf = Segmented(fi, new[] { "Native", "16:9", "Fill", "Full rect" });
                 if (nf != fi) { layout.screenFill = fills[nf]; changed = true; }
                 bool sf = Switch("Show FPS counter", layout.showFps);
                 if (sf != layout.showFps) { layout.showFps = sf; changed = true; }
