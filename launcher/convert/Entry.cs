@@ -20,7 +20,7 @@ namespace Forge.Convert
     public static class Entry
     {
         public const int ConverterVersion = 1;
-        public const string Build = "2026-11-30d astc8-max-tex";   // shown first in forge-trace.log: which converter the phone ran
+        public const string Build = "2026-12-01a input-scan";   // shown first in forge-trace.log: which converter the phone ran
         static readonly Regex VerRe = new Regex(@"(\d{4})\.(\d+)\.(\d+)[abfpx]\d+");
 
         /// The launcher calls in on a GCD queue thread (512 KB stack): too small for the deep typetrees of big shaders on the
@@ -84,8 +84,9 @@ namespace Forge.Convert
                 int rc;
                 if (pos.Count >= 1 && pos[0] == "import") rc = Import(opt);
                 else if (pos.Count >= 2 && pos[0] == "reconvert") rc = Reconvert(pos[1], opt);
+                else if (pos.Count >= 2 && pos[0] == "scan-inputs") rc = ScanInputsCmd(pos[1]);
                 else if (pos.Count >= 3 && pos[0] == "convertfile") rc = ConvertOne(pos[1], pos[2], opt);
-                else { Native.Log("usage: import --raw ... | reconvert <gameDir> ..."); return 1; }
+                else { Native.Log("usage: import --raw ... | reconvert <gameDir> ... | scan-inputs <gameDir>"); return 1; }
                 Native.Log($"finished in {sw.Elapsed.TotalSeconds:F0} s (exit {rc})");
                 return rc;
             }
@@ -480,11 +481,22 @@ namespace Forge.Convert
             return 0;
         }
 
+        static int ScanInputsCmd(string gameDir)
+        {
+            string managed = Path.Combine(gameDir, "orig", "Managed");
+            if (!Directory.Exists(managed)) managed = Path.Combine(gameDir, "Data", "Managed");
+            if (!Directory.Exists(managed)) { Native.Log("scan-inputs: no Managed directory in " + gameDir); return 1; }
+            InputScan.Scan(managed, Path.Combine(gameDir, "forge-inputs.json"));
+            return 0;
+        }
+
         static int PatchAssemblies(Launcher L, GameInfo g, string outData, List<string> report, float f0, float f1)
         {
             Native.Progress("Patching assemblies", f0);
             var p = new Patcher(g, L.Runtime, L.Shim);
             p.Run(g.ManagedDir, Path.Combine(outData, "Managed"), (m, fr) => Native.Progress(m, f0 + (f1 - f0) * fr));
+            try { InputScan.Scan(g.ManagedDir, Path.Combine(Path.GetDirectoryName(outData), "forge-inputs.json")); }
+            catch (Exception e) { Native.Log("input scan: " + e.Message); }
             report.AddRange(p.Notes.Take(100));
             return p.Failures;
         }

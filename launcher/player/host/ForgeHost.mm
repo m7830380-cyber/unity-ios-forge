@@ -647,6 +647,253 @@ SetToken (NSString *t)
 	[NSFileManager.defaultManager setAttributes: @{ NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication } ofItemAtPath: TokenPath () error: nil];
 }
 
+// ------------------------------------------------------------------ OpenRouter AI controls generator
+static NSString *OpenRouterKeyPath (void) { return [LibDir () stringByAppendingPathComponent: @"forge-openrouter-key"]; }
+static NSString *
+OpenRouterKey (void)
+{
+	NSString *t = [NSString stringWithContentsOfFile: OpenRouterKeyPath () encoding: NSUTF8StringEncoding error: nil];
+	t = [t stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	return t.length ? t : nil;
+}
+static void
+SetOpenRouterKey (NSString *t)
+{
+	t = [t stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	if (!t.length) {
+		[NSFileManager.defaultManager removeItemAtPath: OpenRouterKeyPath () error: nil];
+		return;
+	}
+	[t writeToFile: OpenRouterKeyPath () atomically: YES encoding: NSUTF8StringEncoding error: nil];
+	[NSFileManager.defaultManager setAttributes: @{ NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication } ofItemAtPath: OpenRouterKeyPath () error: nil];
+}
+static NSString *OpenRouterModel (void) { return [NSUserDefaults.standardUserDefaults stringForKey: @"openRouterModel"] ?: @"openrouter/free"; }
+
+static NSString *
+GameLayoutPath (NSString *gameDir)
+{
+	NSString *saves = [[ForgeDir () stringByAppendingPathComponent: @"Saves"] stringByAppendingPathComponent: gameDir.lastPathComponent];
+	return [saves stringByAppendingPathComponent: @"forge-layout.json"];
+}
+
+static NSString *
+ShortLabelForKey (NSString *key, NSArray *where)
+{
+	static NSDictionary *fixed;
+	if (!fixed)
+		fixed = @{
+			@"Space": @"Jump", @"Mouse0": @"Fire", @"Mouse1": @"Aim", @"Mouse2": @"Mid",
+			@"Escape": @"Pause", @"Tab": @"Inv", @"Return": @"OK", @"LeftShift": @"Sprint",
+			@"LeftControl": @"Crouch", @"C": @"Crouch", @"E": @"Use", @"F": @"Use", @"R": @"Reload", @"Q": @"Prev"
+		};
+	for (NSString *w in where) {
+		NSString *lw = w.lowercaseString;
+		if ([lw containsString: @"jump"]) return @"Jump";
+		if ([lw containsString: @"interact"]) return @"Use";
+		if ([lw containsString: @"reload"]) return @"Reload";
+		if ([lw containsString: @"inventory"] || [lw containsString: @"bag"]) return @"Inv";
+		if ([lw containsString: @"pause"] || [lw containsString: @"menu"]) return @"Pause";
+		if ([lw containsString: @"crouch"] || [lw containsString: @"duck"]) return @"Crouch";
+		if ([lw containsString: @"sprint"] || [lw containsString: @"run"]) return @"Sprint";
+		if ([lw containsString: @"attack"] || [lw containsString: @"shoot"] || [lw containsString: @"fire"]) return @"Fire";
+	}
+	if (fixed [key])
+		return fixed [key];
+	return key.length > 6 ? [key substringToIndex: 6] : key;
+}
+
+static NSDictionary *
+FallbackLayoutFromInputs (NSDictionary *inputs)
+{
+	BOOL mouseLook = [inputs [@"usesMouseLook"] boolValue] || [inputs [@"usesCursorLock"] boolValue];
+	NSArray *axes = [inputs [@"axes"] isKindOfClass: NSArray.class] ? inputs [@"axes"] : @[];
+	NSArray *keys = [inputs [@"keys"] isKindOfClass: NSArray.class] ? inputs [@"keys"] : @[];
+
+	NSMutableSet *keyNames = [NSMutableSet new];
+	for (NSDictionary *k in keys)
+		if ([k [@"name"] isKindOfClass: NSString.class])
+			[keyNames addObject: k [@"name"]];
+
+	NSMutableArray *controls = [NSMutableArray new];
+	BOOL hasMoveAxes = [axes containsObject: @"Horizontal"] || [axes containsObject: @"Vertical"];
+	BOOL hasWASD = [keyNames containsObject: @"W"] || [keyNames containsObject: @"A"] || [keyNames containsObject: @"S"] || [keyNames containsObject: @"D"];
+	BOOL hasArrows = [keyNames containsObject: @"UpArrow"] || [keyNames containsObject: @"DownArrow"] || [keyNames containsObject: @"LeftArrow"] || [keyNames containsObject: @"RightArrow"];
+	BOOL shiftIsEdge = NO;
+
+	if (hasMoveAxes || hasWASD) {
+		NSMutableDictionary *st = [@{
+			@"type": @"stick", @"x": @0.15, @"y": @0.72, @"size": @0.22,
+			@"up": @"W", @"down": @"S", @"left": @"A", @"right": @"D",
+			@"floating": @YES, @"mode": mouseLook ? @"play" : @"all"
+		} mutableCopy];
+		if ([keyNames containsObject: @"LeftShift"]) {
+			st [@"edgeKey"] = @"LeftShift";
+			shiftIsEdge = YES;
+		}
+		[controls addObject: st];
+	} else if (hasArrows) {
+		[controls addObject: @{
+			@"type": @"dpad", @"x": @0.15, @"y": @0.72, @"size": @0.22,
+			@"up": @"UpArrow", @"down": @"DownArrow", @"left": @"LeftArrow", @"right": @"RightArrow",
+			@"mode": @"all"
+		}];
+	}
+
+	if (mouseLook) {
+		[controls addObject: @{ @"type": @"look", @"x": @0.5, @"y": @0.0, @"w": @0.5, @"h": @1.0, @"mode": @"play" }];
+	}
+
+	NSSet *skip = [NSSet setWithObjects: @"W", @"A", @"S", @"D", @"UpArrow", @"DownArrow", @"LeftArrow", @"RightArrow",
+	               @"F1", @"F2", @"F3", @"F4", @"F5", @"F6", @"F7", @"F8", @"F9", @"F10", @"F11", @"F12", nil];
+	const CGFloat rightPos[][2] = { {0.86, 0.78}, {0.73, 0.78}, {0.86, 0.58}, {0.73, 0.58}, {0.86, 0.38}, {0.61, 0.78} };
+	const CGFloat topPos[][2] = { {0.14, 0.12}, {0.26, 0.12}, {0.86, 0.12} };
+	int ri = 0, ti = 0;
+	for (NSDictionary *k in keys) {
+		NSString *name = k [@"name"];
+		if (![name isKindOfClass: NSString.class] || [skip containsObject: name])
+			continue;
+		if (shiftIsEdge && [name isEqualToString: @"LeftShift"])
+			continue;
+		NSArray *where = [k [@"where"] isKindOfClass: NSArray.class] ? k [@"where"] : @[];
+		BOOL isMenu = [name isEqualToString: @"Escape"] || [name isEqualToString: @"Tab"] || [name isEqualToString: @"I"] || [name isEqualToString: @"M"];
+		if (isMenu && ti < 3) {
+			[controls addObject: @{
+				@"type": @"button", @"x": @(topPos [ti][0]), @"y": @(topPos [ti][1]), @"size": @0.10,
+				@"key": name, @"label": ShortLabelForKey (name, where), @"mode": @"all"
+			}];
+			ti++;
+		} else if (!isMenu && ri < 6) {
+			[controls addObject: @{
+				@"type": @"button", @"x": @(rightPos [ri][0]), @"y": @(rightPos [ri][1]), @"size": @0.13,
+				@"key": name, @"label": ShortLabelForKey (name, where), @"mode": mouseLook ? @"play" : @"all"
+			}];
+			ri++;
+		}
+	}
+
+	return @{
+		@"version": @2, @"opacity": @0.5, @"lookSensitivity": @1.0, @"fpsCap": @60,
+		@"snap": @YES, @"pointer": mouseLook ? @"trackpad" : @"direct",
+		@"orientation": @"landscape", @"controls": controls
+	};
+}
+
+static NSDictionary *
+SanitizeLayoutDict (NSDictionary *raw, NSDictionary *fallback)
+{
+	if (![raw isKindOfClass: NSDictionary.class] || ![raw [@"controls"] isKindOfClass: NSArray.class] || ![raw [@"controls"] count])
+		return nil;
+	NSMutableDictionary *out = [fallback mutableCopy];
+	if ([raw [@"pointer"] isKindOfClass: NSString.class] && ([raw [@"pointer"] isEqualToString: @"direct"] || [raw [@"pointer"] isEqualToString: @"trackpad"]))
+		out [@"pointer"] = raw [@"pointer"];
+	if ([raw [@"orientation"] isKindOfClass: NSString.class] && ([raw [@"orientation"] isEqualToString: @"landscape"] || [raw [@"orientation"] isEqualToString: @"portrait"] || [raw [@"orientation"] isEqualToString: @"auto"]))
+		out [@"orientation"] = raw [@"orientation"];
+
+	NSSet *validTypes = [NSSet setWithObjects: @"button", @"stick", @"dpad", @"look", @"wheel", nil];
+	NSMutableArray *clean = [NSMutableArray new];
+	for (id item in raw [@"controls"]) {
+		if (![item isKindOfClass: NSDictionary.class])
+			continue;
+		NSDictionary *c = item;
+		NSString *type = [c [@"type"] isKindOfClass: NSString.class] ? c [@"type"] : @"button";
+		if (![validTypes containsObject: type])
+			continue;
+		NSMutableDictionary *d = [c mutableCopy];
+		d [@"type"] = type;
+		double x = [c [@"x"] doubleValue], y = [c [@"y"] doubleValue], sz = c [@"size"] ? [c [@"size"] doubleValue] : 0.13;
+		d [@"x"] = @(MIN (0.95, MAX (0.05, x)));
+		d [@"y"] = @(MIN (0.95, MAX (0.05, y)));
+		d [@"size"] = @(MIN (0.35, MAX (0.08, sz)));
+		if ([type isEqualToString: @"look"]) {
+			d [@"x"] = @(MIN (0.9, MAX (0.0, x)));
+			d [@"y"] = @(MIN (0.9, MAX (0.0, y)));
+			d [@"w"] = @(MIN (1.0, MAX (0.15, c [@"w"] ? [c [@"w"] doubleValue] : 0.5)));
+			d [@"h"] = @(MIN (1.0, MAX (0.15, c [@"h"] ? [c [@"h"] doubleValue] : 1.0)));
+		}
+		if ([d [@"label"] isKindOfClass: NSString.class] && [d [@"label"] length] > 8)
+			d [@"label"] = [d [@"label"] substringToIndex: 8];
+		[clean addObject: d];
+	}
+	if (!clean.count)
+		return nil;
+	out [@"controls"] = clean;
+	return out;
+}
+
+static void
+GenerateLayoutWithAI (NSString *gameName, NSDictionary *inputs, void (^done) (NSDictionary *layout, NSString *note))
+{
+	NSDictionary *fallback = FallbackLayoutFromInputs (inputs);
+	NSString *apiKey = OpenRouterKey ();
+	if (!apiKey) {
+		done (fallback, @"Generated locally (no OpenRouter API key set in Settings).");
+		return;
+	}
+	NSData *inData = [NSJSONSerialization dataWithJSONObject: inputs options: 0 error: nil];
+	NSString *inStr = inData ? [[NSString alloc] initWithData: inData encoding: NSUTF8StringEncoding] : @"{}";
+	NSString *prompt = [NSString stringWithFormat:
+		@"Generate an ergonomic mobile touch layout JSON for the PC Unity game \"%@\".\n"
+		@"Detected inputs from the game's C# assemblies:\n%@\n\n"
+		@"Output ONLY valid JSON (no markdown, no explanation) matching this exact schema:\n"
+		@"{\"version\":2,\"pointer\":\"direct|trackpad\",\"orientation\":\"landscape|portrait\",\"controls\":[...]}\n"
+		@"Each control has: type (\"button\"|\"stick\"|\"dpad\"|\"look\"|\"wheel\"), x (0..1 from left), y (0..1 from top), size (0.09..0.26, fraction of short screen side), mode (\"all\"|\"play\"|\"menu\").\n"
+		@"- button: key (Unity KeyCode e.g. \"Space\",\"E\",\"Escape\",\"Tab\",\"LeftControl\",\"Mouse0\",\"Mouse1\"), label (<=6 chars), optional toggle (bool).\n"
+		@"- stick/dpad: up, down, left, right (KeyCodes), optional edgeKey (e.g. \"LeftShift\" for sprint), floating (bool).\n"
+		@"- look: x, y, w, h (screen fractions, e.g. x:0.5,y:0,w:0.5,h:1).\n"
+		@"Rules: bottom-left stick/dpad if movement keys/axes exist; right-half look zone if usesMouseLook; bottom-right thumb arc for primary actions (mode \"play\"); top corners for Pause/Inv (mode \"all\"); skip F1-F12/debug keys.",
+		gameName ?: @"Game", inStr];
+
+	NSDictionary *body = @{
+		@"model": OpenRouterModel (),
+		@"temperature": @0.2,
+		@"messages": @[
+			@{ @"role": @"system", @"content": @"You output only raw valid JSON for mobile touch control layouts." },
+			@{ @"role": @"user", @"content": prompt }
+		]
+	};
+	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL: [NSURL URLWithString: @"https://openrouter.ai/api/v1/chat/completions"]];
+	req.HTTPMethod = @"POST";
+	req.timeoutInterval = 30;
+	[req setValue: @"application/json" forHTTPHeaderField: @"Content-Type"];
+	[req setValue: [@"Bearer " stringByAppendingString: apiKey] forHTTPHeaderField: @"Authorization"];
+	req.HTTPBody = [NSJSONSerialization dataWithJSONObject: body options: 0 error: nil];
+
+	[[NSURLSession.sharedSession dataTaskWithRequest: req completionHandler: ^(NSData *data, NSURLResponse *resp, NSError *err) {
+		NSDictionary *parsed = nil;
+		NSString *note = nil;
+		if (!err && data) {
+			NSDictionary *top = [NSJSONSerialization JSONObjectWithData: data options: 0 error: nil];
+			NSString *content = [top [@"choices"] firstObject] [@"message"] [@"content"];
+			if ([content isKindOfClass: NSString.class]) {
+				NSString *s = [content stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
+				if ([s hasPrefix: @"```"]) {
+					NSRange nl = [s rangeOfString: @"\n"];
+					if (nl.location != NSNotFound) s = [s substringFromIndex: nl.location + 1];
+					if ([s hasSuffix: @"```"]) s = [s substringToIndex: s.length - 3];
+					s = [s stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
+				}
+				NSData *jd = [s dataUsingEncoding: NSUTF8StringEncoding];
+				NSDictionary *cand = jd ? [NSJSONSerialization JSONObjectWithData: jd options: 0 error: nil] : nil;
+				parsed = SanitizeLayoutDict (cand, fallback);
+			}
+			if (!parsed && [top [@"error"] [@"message"] isKindOfClass: NSString.class])
+				note = [NSString stringWithFormat: @"OpenRouter error (%@); used local fallback.", top [@"error"] [@"message"]];
+		} else if (err) {
+			note = [NSString stringWithFormat: @"Network error (%@); used local fallback.", err.localizedDescription];
+		}
+		if (parsed) {
+			NSString *usedModel = OpenRouterModel ();
+			dispatch_async (dispatch_get_main_queue (), ^{
+				done (parsed, [NSString stringWithFormat: @"Generated by AI (%@).", usedModel]);
+			});
+		} else {
+			dispatch_async (dispatch_get_main_queue (), ^{
+				done (fallback, note ?: @"AI response invalid; used local fallback.");
+			});
+		}
+	}] resume];
+}
+
 static NSMutableURLRequest *
 GitHubRequest (NSString *url, NSString *accept)
 {
@@ -1532,6 +1779,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	__weak ForgeLauncherVC *me = self;
 	if ([g [@"status"] isEqualToString: @"ready"])
 		[r addObject: @[ @"Play", @"play.fill", @NO, [^{ [me.app play: g from: me]; } copy] ]];
+	[r addObject: @[ @"Auto-generate controls", @"sparkles", @NO, [^{ [me autoGenerateControls: g]; } copy] ]];
 	[r addObject: @[ @"Rename", @"pencil", @NO, [^{ [me renameGame: g]; } copy] ]];
 	[r addObject: @[ @"Change icon", @"photo", @NO, [^{ [me chooseIcon: g src: src]; } copy] ]];
 	[r addObject: @[ @"Re-convert", @"arrow.triangle.2.circlepath", @NO, [^{ [me reconvert: g]; } copy] ]];
@@ -1830,7 +2078,7 @@ Swatch (UIColor *c, CGFloat d)
 		return [self downloadRows].count;
 	if (s == 2)
 		return 5;   // appearance: theme, orientation, cards, sort, maxTex
-	return 4;   // source: source, token, zip, close
+	return 6;   // source: source, github token, openrouter key, ai model, zip, close
 }
 - (UITableViewCell *)cellWithIcon: (NSString *)icon tint: (UIColor *)tint
 {
@@ -1965,14 +2213,16 @@ Chip (NSString *t, UIColor *c)
 	NSArray *rows = @[
 		@[ @"shippingbox.fill", @"Engine source", Source () ],
 		@[ @"key.fill", @"GitHub token", Token () ? @"Set: tap to change or clear" : @"Not set: needed when the source repo is private" ],
+		@[ @"sparkles", @"OpenRouter API key", OpenRouterKey () ? @"Set: used for AI control layouts" : @"Optional: free key for AI control layouts" ],
+		@[ @"cpu", @"AI controls model", OpenRouterModel () ],
 		@[ @"folder.fill", @"Add engine zip from Files…", @"An engine-<line>.zip you downloaded yourself" ],
 		@[ @"power", @"Close ReForge", @"To switch engines: then open ReForge again from TrollStore with JIT" ],
 	];
 	NSArray *r = rows [ip.row];
-	UITableViewCell *c = [self cellWithIcon: r [0] tint: ip.row == 3 ? Bad () : Accent ()];
+	UITableViewCell *c = [self cellWithIcon: r [0] tint: ip.row == 5 ? Bad () : Accent ()];
 	c.textLabel.text = r [1];
 	c.detailTextLabel.text = r [2];
-	if (ip.row == 3)
+	if (ip.row == 5)
 		c.textLabel.textColor = Bad ();
 	else
 		c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -2064,7 +2314,39 @@ Chip (NSString *t, UIColor *c)
 		[self presentViewController: a animated: YES completion: nil];
 		break;
 	}
-	case 2:
+	case 2: {
+		UIAlertController *a = [UIAlertController alertControllerWithTitle: @"OpenRouter API key"
+		    message: @"Optional key for AI-generated touch controls (stored only on this phone). Empty = clear (uses local fallback)."
+		    preferredStyle: UIAlertControllerStyleAlert];
+		[a addTextFieldWithConfigurationHandler: ^(UITextField *f) { f.placeholder = @"sk-or-v1-…"; f.secureTextEntry = YES; }];
+		[a addAction: [UIAlertAction actionWithTitle: @"Save" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
+			SetOpenRouterKey (a.textFields.firstObject.text ?: @"");
+			[self.tableView reloadData];
+		}]];
+		[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+		[self presentViewController: a animated: YES completion: nil];
+		break;
+	}
+	case 3: {
+		UIAlertController *a = [UIAlertController alertControllerWithTitle: @"AI controls model"
+		    message: @"OpenRouter model ID (default: openrouter/free)"
+		    preferredStyle: UIAlertControllerStyleAlert];
+		[a addTextFieldWithConfigurationHandler: ^(UITextField *f) { f.text = OpenRouterModel (); f.autocapitalizationType = UITextAutocapitalizationTypeNone; f.autocorrectionType = UITextAutocorrectionTypeNo; }];
+		[a addAction: [UIAlertAction actionWithTitle: @"Default" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
+			[NSUserDefaults.standardUserDefaults removeObjectForKey: @"openRouterModel"];
+			[self.tableView reloadData];
+		}]];
+		[a addAction: [UIAlertAction actionWithTitle: @"Save" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
+			NSString *v = [a.textFields.firstObject.text stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
+			if (v.length)
+				[NSUserDefaults.standardUserDefaults setObject: v forKey: @"openRouterModel"];
+			[self.tableView reloadData];
+		}]];
+		[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+		[self presentViewController: a animated: YES completion: nil];
+		break;
+	}
+	case 4:
 		[self pickZip: YES];
 		break;
 	default:
@@ -2305,6 +2587,97 @@ Chip (NSString *t, UIColor *c)
 	ForgeEngine *e = [self engineFor: g [@"unity"] name: g [@"name"] what: @"re-convert"];
 	if (e)
 		[self runImportSteps: @[ @"reconvert", g [@"dir"] ] unzip: nil deleteAfter: NO engine: e];
+}
+- (void)autoGenerateControls: (NSDictionary *)g
+{
+	NSString *layoutPath = GameLayoutPath (g [@"dir"]);
+	if ([NSFileManager.defaultManager fileExistsAtPath: layoutPath]) {
+		UIAlertController *a = [UIAlertController alertControllerWithTitle: @"Replace controls?"
+		    message: [NSString stringWithFormat: @"%@ already has a saved touch layout. Replace it with an auto-generated one?", g [@"name"]]
+		    preferredStyle: UIAlertControllerStyleAlert];
+		[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
+		[a addAction: [UIAlertAction actionWithTitle: @"Replace" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) { [self runAutoGenerateControls: g]; }]];
+		[self presentViewController: a animated: YES completion: nil];
+		return;
+	}
+	[self runAutoGenerateControls: g];
+}
+- (void)runAutoGenerateControls: (NSDictionary *)g
+{
+	NSString *gameDir = g [@"dir"];
+	NSString *inputsPath = [gameDir stringByAppendingPathComponent: @"forge-inputs.json"];
+	NSString *layoutPath = GameLayoutPath (gameDir);
+	NSString *gameName = g [@"name"] ?: @"Game";
+
+	UIAlertController *wait = [UIAlertController alertControllerWithTitle: @"Generating controls…"
+	    message: OpenRouterKey () ? [NSString stringWithFormat: @"Scanning game inputs and asking %@…", OpenRouterModel ()] : @"Scanning game inputs…"
+	    preferredStyle: UIAlertControllerStyleAlert];
+	[self presentViewController: wait animated: YES completion: nil];
+
+	void (^finishWithInputs)(NSDictionary *) = ^(NSDictionary *inputs) {
+		if (!inputs) {
+			dispatch_async (dispatch_get_main_queue (), ^{
+				[wait dismissViewControllerAnimated: YES completion: ^{
+					Alert (self, @"Scan failed", @"Could not inspect this game's assemblies. Try Re-convert first.");
+				}];
+			});
+			return;
+		}
+		GenerateLayoutWithAI (gameName, inputs, ^(NSDictionary *layout, NSString *note) {
+			[NSFileManager.defaultManager createDirectoryAtPath: layoutPath.stringByDeletingLastPathComponent withIntermediateDirectories: YES attributes: nil error: nil];
+			NSData *jd = [NSJSONSerialization dataWithJSONObject: layout options: NSJSONWritingPrettyPrinted error: nil];
+			BOOL ok = jd && [jd writeToFile: layoutPath atomically: YES];
+			NSArray *ctrls = [layout [@"controls"] isKindOfClass: NSArray.class] ? layout [@"controls"] : @[];
+			[wait dismissViewControllerAnimated: YES completion: ^{
+				if (!ok) {
+					Alert (self, @"Save failed", @"Could not write forge-layout.json.");
+					return;
+				}
+				NSMutableArray *labels = [NSMutableArray new];
+				for (NSDictionary *c in ctrls) {
+					NSString *lb = [c [@"label"] isKindOfClass: NSString.class] && [c [@"label"] length] ? c [@"label"] : c [@"type"];
+					if (lb) [labels addObject: lb];
+				}
+				NSString *msg = [NSString stringWithFormat: @"%@\n\nCreated %lu controls (%@).\nOpen the in-game ☰ menu to tweak.",
+				                 note, (unsigned long) ctrls.count, [labels componentsJoinedByString: @", "]];
+				Alert (self, @"Controls ready", msg);
+			}];
+		});
+	};
+
+	if ([NSFileManager.defaultManager fileExistsAtPath: inputsPath]) {
+		NSData *d = [NSData dataWithContentsOfFile: inputsPath];
+		NSDictionary *inputs = d ? [NSJSONSerialization JSONObjectWithData: d options: 0 error: nil] : nil;
+		finishWithInputs ([inputs isKindOfClass: NSDictionary.class] ? inputs : nil);
+		return;
+	}
+
+	ForgeEngine *engine = [self engineFor: g [@"unity"] name: gameName what: @"scan controls"];
+	if (!engine) {
+		[wait dismissViewControllerAnimated: YES completion: nil];
+		return;
+	}
+	if (!g_boot || !g_convert || !g_boot ()) {
+		[wait dismissViewControllerAnimated: YES completion: ^{
+			Alert (self, @"Mono failed", @"Could not start Mono to scan assemblies.");
+		}];
+		return;
+	}
+	NSString *root = engine.root, *docs = Docs (), *games = GamesDir ();
+	convert_fn convert = g_convert;
+	dispatch_async (dispatch_get_global_queue (QOS_CLASS_USER_INITIATED, 0), ^{
+		NSArray<NSString *> *cargs = @[ @"scan-inputs", gameDir, @"--games", games, @"--bundle", root, @"--docs", docs ];
+		std::vector<const char *> av;
+		for (NSString *s in cargs) av.push_back (s.UTF8String);
+		int rc = convert ((int) av.size (), av.data ());
+		NSDictionary *inputs = nil;
+		if (rc == 0) {
+			NSData *d = [NSData dataWithContentsOfFile: inputsPath];
+			id parsed = d ? [NSJSONSerialization JSONObjectWithData: d options: 0 error: nil] : nil;
+			if ([parsed isKindOfClass: NSDictionary.class]) inputs = parsed;
+		}
+		finishWithInputs (inputs);
+	});
 }
 @end
 
