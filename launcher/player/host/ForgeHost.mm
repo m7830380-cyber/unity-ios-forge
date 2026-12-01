@@ -2321,7 +2321,7 @@ Chip (NSString *t, UIColor *c)
 		[a addTextFieldWithConfigurationHandler: ^(UITextField *f) { f.placeholder = @"sk-or-v1-…"; f.secureTextEntry = YES; }];
 		[a addAction: [UIAlertAction actionWithTitle: @"Save" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
 			SetOpenRouterKey (a.textFields.firstObject.text ?: @"");
-			[self.tableView reloadData];
+			[_table reloadData];
 		}]];
 		[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
 		[self presentViewController: a animated: YES completion: nil];
@@ -2334,13 +2334,13 @@ Chip (NSString *t, UIColor *c)
 		[a addTextFieldWithConfigurationHandler: ^(UITextField *f) { f.text = OpenRouterModel (); f.autocapitalizationType = UITextAutocapitalizationTypeNone; f.autocorrectionType = UITextAutocorrectionTypeNo; }];
 		[a addAction: [UIAlertAction actionWithTitle: @"Default" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
 			[NSUserDefaults.standardUserDefaults removeObjectForKey: @"openRouterModel"];
-			[self.tableView reloadData];
+			[_table reloadData];
 		}]];
 		[a addAction: [UIAlertAction actionWithTitle: @"Save" style: UIAlertActionStyleDefault handler: ^(UIAlertAction *x) {
 			NSString *v = [a.textFields.firstObject.text stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
 			if (v.length)
 				[NSUserDefaults.standardUserDefaults setObject: v forKey: @"openRouterModel"];
-			[self.tableView reloadData];
+			[_table reloadData];
 		}]];
 		[a addAction: [UIAlertAction actionWithTitle: @"Cancel" style: UIAlertActionStyleCancel handler: nil]];
 		[self presentViewController: a animated: YES completion: nil];
