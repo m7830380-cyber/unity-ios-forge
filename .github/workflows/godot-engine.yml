@@ -104,9 +104,9 @@ jobs:
           </dict></plist>
           EOF
           "$CC" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
-            -dynamiclib -fobjc-arc -std=c++17 -ObjC \
+            -dynamiclib -fobjc-arc -std=c++17 \
             -install_name "@rpath/GodotFramework.framework/GodotFramework" \
-            -Wl,-u,_main \
+            -Wl,-ObjC -Wl,-u,_main \
             "$GITHUB_WORKSPACE/launcher/godot/ForgeGodot.mm" \
             libgodot-arm64.a \
             $EXTRA_LIBS \
