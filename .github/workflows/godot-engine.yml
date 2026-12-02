@@ -104,11 +104,11 @@ jobs:
           </dict></plist>
           EOF
           "$CC" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
-            -dynamiclib -fobjc-arc -std=c++17 \
+            -dynamiclib -fobjc-arc -std=c++17 -ObjC \
             -install_name "@rpath/GodotFramework.framework/GodotFramework" \
-            -Wl,-force_load,libgodot-arm64.a \
-            -Wl,-dead_strip \
+            -Wl,-u,_main \
             "$GITHUB_WORKSPACE/launcher/godot/ForgeGodot.mm" \
+            libgodot-arm64.a \
             $EXTRA_LIBS \
             -framework UIKit -framework Foundation -framework Metal -framework MetalKit \
             -framework QuartzCore -framework OpenGLES -framework CoreMotion -framework CoreGraphics \
