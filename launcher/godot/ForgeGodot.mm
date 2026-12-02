@@ -9,6 +9,9 @@
 extern "C" int gargc __attribute__((weak));
 extern "C" char **gargv __attribute__((weak));
 
+void godot_ios_plugins_initialize() {}
+void godot_ios_plugins_deinitialize() {}
+
 @interface ForgeGodotBridge : NSObject
 @property (nonatomic, strong) id<UIApplicationDelegate> delegate;
 @property (nonatomic, assign) BOOL active;
