@@ -76,7 +76,7 @@ jobs:
           cd "$RUNNER_TEMP"
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           CC=$(xcrun --sdk iphoneos -f clang++)
-          LIBG=$(find ios-tpl -name "libgodot.ios*release*.a" -o -name "libgodot.ios.a" | grep -v simulator | head -n 1)
+          LIBG=$(find ios-tpl -path "*release*/ios-arm64/libgodot.a" -o -path "*release*/libgodot.a" -o -name "libgodot.ios*release*.a" -o -name "libgodot.ios.a" | grep -v simulator | head -n 1)
           [ -n "$LIBG" ] || { echo "libgodot.ios release archive not found"; exit 1; }
           echo "Using $LIBG"
           lipo -info "$LIBG"

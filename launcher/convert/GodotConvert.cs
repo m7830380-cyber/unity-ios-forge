@@ -116,7 +116,7 @@ namespace Forge.Convert
         {
             Native.Progress("Reading Godot pack", 0.05f);
             if ((hdr.Flags & PACK_DIR_ENCRYPTED) != 0)
-                throw new UserError("This Godot PCK has an encrypted directory and cannot be unpacked without its key.");
+                throw new Entry.UserError("This Godot PCK has an encrypted directory and cannot be unpacked without its key.");
 
             string verStr = $"{hdr.Major}.{hdr.Minor}.{hdr.Patch}";
             string line = $"godot-{hdr.Major}.{hdr.Minor}";

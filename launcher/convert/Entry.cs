@@ -600,6 +600,6 @@ namespace Forge.Convert
             foreach (var d in Directory.GetDirectories(src)) CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
         }
 
-        sealed class UserError : Exception { public UserError(string m) : base(m) { } }
+        internal sealed class UserError : Exception { public UserError(string m) : base(m) { } }
     }
 }
