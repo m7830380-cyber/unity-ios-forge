@@ -86,7 +86,7 @@ jobs:
             cp "$LIBG" libgodot-arm64.a
           fi
           EXTRA_LIBS=""
-          MVK=$(find ios-tpl -path "*ios-arm64*libMoltenVK.a" -o -path "*ios-arm64*/MoltenVK.framework/MoltenVK" | head -n 1 || true)
+          MVK=$(find ios-tpl -path "*/ios-arm64/libMoltenVK.a" -o -path "*/ios-arm64/MoltenVK.framework/MoltenVK" | grep -v simulator | head -n 1 || true)
           if [ -n "$MVK" ]; then
             echo "Linking MoltenVK: $MVK"
             EXTRA_LIBS="$MVK"
