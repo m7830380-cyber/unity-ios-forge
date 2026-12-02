@@ -1,0 +1,149 @@
+name: Godot engines
+# Builds Godot iOS engine packs (engine-godot-<line>.zip) from official Godot iOS export templates
+# and publishes them to the private repo's `engines` release for ReForge's Engines tab.
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Godot release tags to package, e.g. ["4.3-stable"] or ["4.4-stable","4.3-stable","3.5.3-stable"]'
+        default: '["4.3-stable"]'
+      parallel:
+        description: 'Max engines building at once'
+        default: '2'
+  push:
+    paths: [launcher/godot/**, .github/workflows/godot-engine.yml]
+permissions:
+  contents: read
+concurrency:
+  group: godot-engines-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'push' }}
+  cancel-in-progress: true
+env:
+  PRIVATE_REPO: m7830380-cyber/unity-ios-forge-private
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.parallel || '2') }}
+      matrix:
+        tag: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.versions || '["4.3-stable"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version info
+        run: |
+          TAG="${{ matrix.tag }}"
+          VER="${TAG%%-*}"
+          LINE=$(echo "$VER" | cut -d. -f1,2)
+          MAJ=$(echo "$VER" | cut -d. -f1)
+          if [ "$MAJ" = "4" ]; then
+            ACCEPTS='"godot-4.4","godot-4.3","godot-4.2","godot-4.1","godot-4.0"'
+          else
+            ACCEPTS='"godot-3.6","godot-3.5","godot-3.4","godot-3.3"'
+          fi
+          {
+            echo "GODOT_TAG=$TAG"
+            echo "GODOT_VER=$VER"
+            echo "GODOT_LINE=godot-$LINE"
+            echo "GODOT_ACCEPTS=[$ACCEPTS]"
+          } >> "$GITHUB_ENV"
+
+      - name: Tools
+        run: |
+          brew install ldid openssl@3 pkg-config >/dev/null 2>&1 || true
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1)
+          sudo xcode-select -s "${XC:-$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)}"
+          xcodebuild -version | head -1
+
+      - name: Download Godot iOS template
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          URL="https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_export_templates.tpz"
+          echo "Downloading $URL"
+          curl -fSL --retry 3 -o templates.tpz "$URL"
+          unzip -p templates.tpz templates/ios.zip > ios.zip
+          rm -f templates.tpz
+          mkdir -p ios-tpl
+          unzip -q ios.zip -d ios-tpl
+          rm -f ios.zip
+          find ios-tpl -maxdepth 4
+
+      - name: Build GodotFramework.framework
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC=$(xcrun --sdk iphoneos -f clang++)
+          LIBG=$(find ios-tpl -name "libgodot.ios*release*.a" -o -name "libgodot.ios.a" | grep -v simulator | head -n 1)
+          [ -n "$LIBG" ] || { echo "libgodot.ios release archive not found"; exit 1; }
+          echo "Using $LIBG"
+          lipo -info "$LIBG"
+          if lipo -info "$LIBG" | grep -q "arm64"; then
+            lipo -thin arm64 "$LIBG" -output libgodot-arm64.a 2>/dev/null || cp "$LIBG" libgodot-arm64.a
+          else
+            cp "$LIBG" libgodot-arm64.a
+          fi
+          EXTRA_LIBS=""
+          MVK=$(find ios-tpl -path "*ios-arm64*libMoltenVK.a" -o -path "*ios-arm64*/MoltenVK.framework/MoltenVK" | head -n 1 || true)
+          if [ -n "$MVK" ]; then
+            echo "Linking MoltenVK: $MVK"
+            EXTRA_LIBS="$MVK"
+          fi
+          FW="GodotFramework.framework"
+          mkdir -p "$FW"
+          cat > "$FW/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>GodotFramework</string>
+            <key>CFBundleIdentifier</key><string>com.forge.godot</string>
+            <key>CFBundlePackageType</key><string>FMWK</string>
+            <key>CFBundleVersion</key><string>1</string>
+          </dict></plist>
+          EOF
+          "$CC" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
+            -dynamiclib -fobjc-arc -std=c++17 \
+            -install_name "@rpath/GodotFramework.framework/GodotFramework" \
+            -Wl,-force_load,libgodot-arm64.a \
+            -Wl,-dead_strip \
+            "$GITHUB_WORKSPACE/launcher/godot/ForgeGodot.mm" \
+            $EXTRA_LIBS \
+            -framework UIKit -framework Foundation -framework Metal -framework MetalKit \
+            -framework QuartzCore -framework OpenGLES -framework CoreMotion -framework CoreGraphics \
+            -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework GameController \
+            -framework CoreHaptics -framework CoreMedia -framework Security -framework WebKit \
+            -framework SystemConfiguration -framework CoreVideo -framework IOSurface -framework MediaPlayer \
+            -framework CoreTelephony -framework StoreKit -framework LocalAuthentication \
+            -lz -liconv -lc++ \
+            -o "$FW/GodotFramework"
+          ls -lh "$FW/GodotFramework"
+
+      - name: Engine pack
+        id: pack
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone -q --depth 1 --branch 2.1.1 --recurse-submodules --shallow-submodules https://github.com/opa334/TrollStore.git ts
+          PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig" make -s -C ts/Exploits/fastPathSign >/dev/null
+          E="engine-$GODOT_LINE"
+          rm -rf pack && mkdir -p "pack/$E"
+          cp -R GodotFramework.framework "pack/$E/"
+          ts/Exploits/fastPathSign/fastPathSign "pack/$E/GodotFramework.framework/GodotFramework" | tail -n 1
+          printf '{"id":"%s","kind":"godot","line":"%s","unity":"Godot %s","godot":"%s","accepts":%s,"build":"%s","forge":"%s"}\n' \
+            "$GODOT_LINE" "$GODOT_LINE" "$GODOT_VER" "$GODOT_VER" "$GODOT_ACCEPTS" "${{ github.run_number }}" "${GITHUB_SHA::7}" > "pack/$E/engine.json"
+          cat "pack/$E/engine.json"
+          (cd pack && zip -qr "../$E.zip" "$E")
+          ls -lh "$E.zip"
+          echo "zip=$RUNNER_TEMP/$E.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Publish (private repo)
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release view engines --repo "$PRIVATE_REPO" >/dev/null 2>&1 || \
+            gh release create engines --title "Forge engines" --notes "Unity & Godot engines for the Forge launcher. engine-<line or version>.zip" --prerelease --repo "$PRIVATE_REPO" >/dev/null
+          gh release upload engines "${{ steps.pack.outputs.zip }}" --clobber --repo "$PRIVATE_REPO"
+          echo "published $GODOT_LINE"

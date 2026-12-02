@@ -388,6 +388,71 @@ API int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_
 	return forge_unzip_ex (zip_path, dest, 1, msg, msg_cap);
 }
 
+static int parse_gdpc_head (const uint8_t *b, int n, char *ver, int cap)
+{
+	if (n < 20)
+		return 0;
+	uint32_t magic = (uint32_t) b [0] | ((uint32_t) b [1] << 8) | ((uint32_t) b [2] << 16) | ((uint32_t) b [3] << 24);
+	if (magic != 0x43504447u)
+		return 0;
+	uint32_t maj = (uint32_t) b [8] | ((uint32_t) b [9] << 8) | ((uint32_t) b [10] << 16) | ((uint32_t) b [11] << 24);
+	uint32_t min = (uint32_t) b [12] | ((uint32_t) b [13] << 8) | ((uint32_t) b [14] << 16) | ((uint32_t) b [15] << 24);
+	uint32_t pat = (uint32_t) b [16] | ((uint32_t) b [17] << 8) | ((uint32_t) b [18] << 16) | ((uint32_t) b [19] << 24);
+	if (ver && cap > 0)
+		snprintf (ver, (size_t) cap, "%u.%u.%u", maj, min, pat);
+	return 1;
+}
+
+static bool ends_with_ci (const std::string &s, const char *suf)
+{
+	size_t n = strlen (suf);
+	if (s.size () < n)
+		return false;
+	for (size_t i = 0; i < n; i++)
+		if (tolower ((unsigned char) s [s.size () - n + i]) != tolower ((unsigned char) suf [i]))
+			return false;
+	return true;
+}
+
+// Returns 1 if path (.pck or .zip containing .pck/.exe) looks like a Godot game, 0 otherwise.
+// When GDPC header is readable without full unpack, writes "major.minor.patch" into ver; else "".
+API int forge_zip_peek_godot (const char *path, char *ver, int cap)
+{
+	if (ver && cap > 0)
+		ver [0] = 0;
+	std::string p (path ? path : "");
+	if (ends_with_ci (p, ".pck")) {
+		FILE *f = fopen (path, "rb");
+		if (!f)
+			return 0;
+		uint8_t buf [20];
+		int n = (int) fread (buf, 1, sizeof (buf), f);
+		fclose (f);
+		return parse_gdpc_head (buf, n, ver, cap);
+	}
+	uint8_t pbuf [20];
+	int pn = forge_zip_peek (path, ".pck|.PCK", pbuf, sizeof (pbuf));
+	if (pn >= 20 && parse_gdpc_head (pbuf, pn, ver, cap))
+		return 1;
+	FILE *f = fopen (path, "rb");
+	if (!f)
+		return 0;
+	std::vector<ZipEntry> entries;
+	if (zip_list (f, entries)) {
+		fclose (f);
+		return 0;
+	}
+	bool has_unity = false, has_exe = false;
+	for (auto &e : entries) {
+		if (e.name.find ("_Data/globalgamemanagers") != std::string::npos || e.name.find ("_Data/data.unity3d") != std::string::npos)
+			has_unity = true;
+		if ((ends_with_ci (e.name, ".exe") || ends_with_ci (e.name, ".x86_64")) && e.usize > (1 << 20))
+			has_exe = true;
+	}
+	fclose (f);
+	return (!has_unity && has_exe) ? 1 : 0;
+}
+
 #ifndef FORGE_HOST_ONLY
 
 // ------------------------------------------------------------------ LZ4 (shader blobs)

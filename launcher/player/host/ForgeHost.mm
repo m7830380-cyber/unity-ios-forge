@@ -23,6 +23,7 @@ extern "C" {
 int forge_unzip (const char *zip_path, const char *dest, char *msg, int msg_cap);
 int forge_unzip_ex (const char *zip_path, const char *dest, int data_only, char *msg, int msg_cap);
 int forge_zip_peek (const char *zip_path, const char *suffixes, uint8_t *buf, int cap);
+int forge_zip_peek_godot (const char *path, char *ver, int cap);
 void forge_set_progress_cb (void (*fn) (const char *msg, float frac));
 void forge_import_log_open (const char *docs);
 void forge_import_log (const char *fmt, ...);
@@ -450,8 +451,9 @@ ZipUnityVersion (NSString *zip)
 
 // ------------------------------------------------------------------ engines
 @interface ForgeEngine : NSObject
+@property (nonatomic, copy) NSString *kind;    // @"unity" or @"godot"
 @property (nonatomic, copy) NSString *line, *unity, *root;
-@property (nonatomic, copy) NSString *ident;   // "6000.3" (line engine) or "6000.3.5f1" (per-version engine)
+@property (nonatomic, copy) NSString *ident;   // "6000.3" (line engine), "6000.3.5f1" (per-version), or "godot-4.3"
 @property (nonatomic, copy) NSArray<NSString *> *accepts;   // game lines this engine runs (built in 2020.3: 2019.4-2020.3)
 @property (nonatomic) BOOL builtIn;
 @property (nonatomic, copy) NSString *build;
@@ -462,10 +464,15 @@ ZipUnityVersion (NSString *zip)
 @implementation ForgeEngine
 - (NSString *)framework
 {
+	if ([self.kind isEqualToString: @"godot"])
+		return [self.root stringByAppendingPathComponent: @"GodotFramework.framework"];
 	return self.builtIn ? [self.root stringByAppendingPathComponent: @"Frameworks/UnityFramework.framework"]
 	                    : [self.root stringByAppendingPathComponent: @"UnityFramework.framework"];
 }
-- (NSString *)binary { return [self.framework stringByAppendingPathComponent: @"UnityFramework"]; }
+- (NSString *)binary
+{
+	return [self.framework stringByAppendingPathComponent: [self.kind isEqualToString: @"godot"] ? @"GodotFramework" : @"UnityFramework"];
+}
 @end
 
 static ForgeEngine *
@@ -473,6 +480,7 @@ BuiltInEngine (void)
 {
 	NSDictionary *info = NSBundle.mainBundle.infoDictionary;
 	ForgeEngine *e = [ForgeEngine new];
+	e.kind = @"unity";
 	e.builtIn = YES;
 	e.root = NSBundle.mainBundle.bundlePath;
 	e.unity = info [@"ForgeEngineUnity"] ?: @"2020.3.48f1";
@@ -492,6 +500,7 @@ EngineAt (NSString *dir)
 	if (![d isKindOfClass: NSDictionary.class] || ![d [@"line"] isKindOfClass: NSString.class])
 		return nil;
 	ForgeEngine *e = [ForgeEngine new];
+	e.kind = [d [@"kind"] isKindOfClass: NSString.class] ? d [@"kind"] : @"unity";
 	e.root = dir;
 	e.line = d [@"line"];
 	e.unity = d [@"unity"] ?: e.line;
@@ -551,16 +560,17 @@ EngineForUnity (NSString *unity)
 	NSString *l = LineOf (unity);
 	if (!l)
 		return nil;
+	BOOL wantGodot = [unity hasPrefix: @"godot-"];
 	// 1. built for exactly this version  2. the line engine  3. any engine running the line (newest patch first)
 	NSArray<ForgeEngine *> *all = InstalledEngines ();
 	for (ForgeEngine *e in all)
-		if ([e.unity isEqualToString: unity] && [e.accepts containsObject: l])
+		if ([e.kind isEqualToString: wantGodot ? @"godot" : @"unity"] && [e.unity isEqualToString: unity] && [e.accepts containsObject: l])
 			return e;
 	for (ForgeEngine *e in all)
-		if ([e.ident isEqualToString: l])
+		if ([e.kind isEqualToString: wantGodot ? @"godot" : @"unity"] && [e.ident isEqualToString: l])
 			return e;
 	for (ForgeEngine *e in all.reverseObjectEnumerator)
-		if ([e.accepts containsObject: l])
+		if ([e.kind isEqualToString: wantGodot ? @"godot" : @"unity"] && [e.accepts containsObject: l])
 			return e;
 	return nil;
 }
@@ -570,6 +580,7 @@ typedef int (*boot_fn) (void);
 typedef int (*convert_fn) (int, const char **);
 typedef void (*progress_set_fn) (void (*) (const char *, float));
 typedef void (*sink_set_fn) (void (*) (const char *));
+typedef id<UIApplicationDelegate> (*godot_run_fn) (int, char *[], NSDictionary *);
 
 @protocol ForgeUFW <NSObject>
 - (void)setExecuteHeader: (const struct mach_header_64 *)header;
@@ -585,6 +596,8 @@ static void *g_engine_handle;
 static NSBundle *g_engine_bundle;
 static boot_fn g_boot;
 static convert_fn g_convert;
+static godot_run_fn g_godot_run;
+static id<UIApplicationDelegate> g_godot_delegate;
 static id<ForgeUFW> g_ufw;
 static BOOL g_unity_running;
 
@@ -604,7 +617,8 @@ LoadEngine (ForgeEngine *e)
 	if (!h) {
 		const char *err = dlerror ();
 		forge_import_log ("engine %s: dlopen failed: %s", e.line.UTF8String, err ?: "?");
-		return [NSString stringWithFormat: @"The Unity %@ engine could not be loaded:\n%s", e.line, err ?: "?"];
+		return [NSString stringWithFormat: @"The %@ %@ engine could not be loaded:\n%s",
+		                                    [e.kind isEqualToString: @"godot"] ? @"Godot" : @"Unity", e.line, err ?: "?"];
 	}
 	NSBundle *b = [NSBundle bundleWithPath: e.framework];
 	NSError *err = nil;
@@ -615,11 +629,12 @@ LoadEngine (ForgeEngine *e)
 	g_engine_bundle = b;
 	g_boot = (boot_fn) dlsym (h, "forge_mono_boot");
 	g_convert = (convert_fn) dlsym (h, "forge_convert_run");
+	g_godot_run = (godot_run_fn) dlsym (h, "forge_godot_run");
 	if (progress_set_fn p = (progress_set_fn) dlsym (h, "forge_set_progress_cb"))
 		p (progress_cb);
 	if (sink_set_fn s = (sink_set_fn) dlsym (h, "forge_set_log_sink"))
 		s (host_log_sink);
-	forge_import_log ("engine %s (Unity %s, %s) loaded", e.line.UTF8String, e.unity.UTF8String, e.builtIn ? "built in" : "downloaded");
+	forge_import_log ("engine %s (%s, %s) loaded", e.line.UTF8String, e.unity.UTF8String, e.builtIn ? "built in" : "downloaded");
 	return nil;
 }
 
@@ -2103,6 +2118,11 @@ Chip (NSString *t, UIColor *c)
 	[k setText: t color: c];
 	return k;
 }
+static NSString *EngineLabel (NSString *ident)
+{
+	return [ident hasPrefix: @"godot-"] ? [ident stringByReplacingOccurrencesOfString: @"godot-" withString: @"Godot "]
+	                                    : [NSString stringWithFormat: @"Unity %@", ident];
+}
 - (UITableViewCell *)tableView: (UITableView *)t cellForRowAtIndexPath: (NSIndexPath *)ip
 {
 	NSInteger s = [self sec: ip.section];
@@ -2110,12 +2130,12 @@ Chip (NSString *t, UIColor *c)
 		ForgeEngine *e = _engines [ip.row];
 		BOOL running = g_engine && [g_engine.root isEqualToString: e.root];
 		UITableViewCell *c = [self cellWithIcon: @"cpu.fill" tint: running ? Good () : Accent ()];
-		c.textLabel.text = [NSString stringWithFormat: @"Unity %@", e.ident];
+		c.textLabel.text = EngineLabel (e.ident);
 		NSMutableString *d = [NSMutableString stringWithFormat: @"%@ · %@", e.unity, e.builtIn ? @"built in" : @"downloaded"];
 		if (![e.ident isEqualToString: e.line])
 			[d appendString: @" · exact-version engine"];
 		if (e.accepts.count > 1 || ![e.accepts.firstObject isEqualToString: e.line])
-			[d appendFormat: @"\nRuns games made with Unity %@", [e.accepts componentsJoinedByString: @", "]];
+			[d appendFormat: @"\nRuns games made with %@", [e.accepts componentsJoinedByString: @", "]];
 		c.detailTextLabel.text = d;
 		c.accessoryView = running ? Chip (@"RUNNING", Good ()) : Chip (@"INSTALLED", Dim ());
 		return c;
@@ -2132,7 +2152,7 @@ Chip (NSString *t, UIColor *c)
 			}
 		BOOL open = [_expanded containsObject: l];
 		UITableViewCell *c = [self cellWithIcon: open ? @"chevron.down.circle.fill" : @"chevron.right.circle.fill" tint: need.count ? Warn () : Accent ()];
-		c.textLabel.text = [NSString stringWithFormat: @"Unity %@", l];
+		c.textLabel.text = EngineLabel (l);
 		NSMutableString *d = [NSMutableString stringWithFormat: @"%@ engine%@", row [@"count"], [row [@"count"] integerValue] == 1 ? @"" : @"s"];
 		if (have)
 			[d appendFormat: @" · %lu installed", (unsigned long) have];
@@ -2156,8 +2176,8 @@ Chip (NSString *t, UIColor *c)
 		UITableViewCell *c = [self cellWithIcon: p ? @"arrow.down.circle.fill" : have ? @"checkmark.circle.fill" : @"arrow.down.circle"
 		                                   tint: wanted ? Warn () : have ? Good () : cat ? Accent () : Dim ()];
 		BOOL lineEngine = [line isEqualToString: LineOf (line) ?: line] || !LineOf (line);
-		c.textLabel.text = [row [@"child"] boolValue] && lineEngine ? [NSString stringWithFormat: @"Unity %@ · newest patch", line]
-		                                                                : [NSString stringWithFormat: @"Unity %@", line];
+		c.textLabel.text = [row [@"child"] boolValue] && lineEngine ? [NSString stringWithFormat: @"%@ · newest patch", EngineLabel (line)]
+		                                                                : EngineLabel (line);
 		if ([row [@"child"] boolValue])
 			c.indentationLevel = 2;
 		NSMutableString *d = [NSMutableString new];
@@ -2421,7 +2441,8 @@ Chip (NSString *t, UIColor *c)
 	if (_busy)
 		return;
 	_pickMode = engine ? 1 : 0;
-	UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes: @[ @"public.zip-archive" ] inMode: UIDocumentPickerModeImport];
+	NSArray<NSString *> *types = engine ? @[ @"public.zip-archive" ] : @[ @"public.zip-archive", @"public.data" ];
+	UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initWithDocumentTypes: types inMode: UIDocumentPickerModeImport];
 	p.delegate = self;
 	[self presentViewController: p animated: YES completion: nil];
 }
@@ -2454,10 +2475,12 @@ Chip (NSString *t, UIColor *c)
 	ForgeEngine *e = unity ? EngineForUnity (unity) : BuiltInEngine ();
 	if (!e) {
 		NSString *line = NeededLine (unity);
+		BOOL isGodot = [unity hasPrefix: @"godot-"];
+		NSString *label = isGodot ? [line stringByReplacingOccurrencesOfString: @"godot-" withString: @"Godot "] : [NSString stringWithFormat: @"Unity %@", line];
 		BOOL avail = [self catalogEntry: line] != nil;
-		UIAlertController *a = [UIAlertController alertControllerWithTitle: [NSString stringWithFormat: @"Unity %@ engine needed", line]
-		    message: [NSString stringWithFormat: @"%@ was made with Unity %@, and the Unity %@ engine isn't installed yet.\n\n%@",
-		                                         name, unity, line,
+		UIAlertController *a = [UIAlertController alertControllerWithTitle: [NSString stringWithFormat: @"%@ engine needed", label]
+		    message: [NSString stringWithFormat: @"%@ was made with %@, and the %@ engine isn't installed yet.\n\n%@",
+		                                         name, isGodot ? label : [NSString stringWithFormat: @"Unity %@", unity], label,
 		                                         avail ? @"Download it in Engines, then tap the game again."
 		                                               : @"It isn't in the engine source yet either. Open Engines to check or add one from Files."]
 		    preferredStyle: UIAlertControllerStyleAlert];
@@ -2504,7 +2527,7 @@ Chip (NSString *t, UIColor *c)
 	return vc;
 }
 
-- (void)runImportSteps: (NSArray<NSString *> *)args unzip: (NSString *)zip deleteAfter: (BOOL)del engine: (ForgeEngine *)engine
+- (void)runImportSteps: (NSArray<NSString *> *)args unzip: (NSString *)zip dataOnly: (BOOL)dataOnly deleteAfter: (BOOL)del engine: (ForgeEngine *)engine
 {
 	_busy = YES;
 	ForgeImportVC *vc = [self showImportScreen];
@@ -2528,18 +2551,32 @@ Chip (NSString *t, UIColor *c)
 			NSString *staging = [GamesDir () stringByAppendingPathComponent: [NSString stringWithFormat: @".import-%ld", (long) time (NULL)]];
 			NSString *raw = [staging stringByAppendingPathComponent: @"raw"];
 			[NSFileManager.defaultManager createDirectoryAtPath: raw withIntermediateDirectories: YES attributes: nil error: nil];
-			progress_cb ("Unpacking", 0);
-			forge_import_log ("unzip %s", zip.lastPathComponent.UTF8String);
-			char msg [256] = "";
-			int zr = forge_unzip (zip.fileSystemRepresentation, raw.fileSystemRepresentation, msg, sizeof (msg));
-			forge_import_log ("unzip: %s", msg);
-			if (del)
-				[NSFileManager.defaultManager removeItemAtPath: zip error: nil];
-			if (zr != 0) {
-				result = [NSString stringWithFormat: @"Unzip failed: %s", msg];
-				[NSFileManager.defaultManager removeItemAtPath: staging error: nil];
-			} else
-				[cargs addObjectsFromArray: @[ @"--raw", raw, @"--staging", staging ]];
+			if ([zip.pathExtension.lowercaseString isEqualToString: @"pck"]) {
+				progress_cb ("Preparing pack", 0);
+				NSError *cpErr = nil;
+				NSString *dst = [raw stringByAppendingPathComponent: zip.lastPathComponent];
+				BOOL ok = [NSFileManager.defaultManager copyItemAtPath: zip toPath: dst error: &cpErr];
+				if (del)
+					[NSFileManager.defaultManager removeItemAtPath: zip error: nil];
+				if (!ok) {
+					result = [NSString stringWithFormat: @"Copy failed: %@", cpErr.localizedDescription ?: @"?"];
+					[NSFileManager.defaultManager removeItemAtPath: staging error: nil];
+				} else
+					[cargs addObjectsFromArray: @[ @"--raw", raw, @"--staging", staging ]];
+			} else {
+				progress_cb ("Unpacking", 0);
+				forge_import_log ("unzip %s", zip.lastPathComponent.UTF8String);
+				char msg [256] = "";
+				int zr = forge_unzip_ex (zip.fileSystemRepresentation, raw.fileSystemRepresentation, dataOnly ? 1 : 0, msg, sizeof (msg));
+				forge_import_log ("unzip: %s", msg);
+				if (del)
+					[NSFileManager.defaultManager removeItemAtPath: zip error: nil];
+				if (zr != 0) {
+					result = [NSString stringWithFormat: @"Unzip failed: %s", msg];
+					[NSFileManager.defaultManager removeItemAtPath: staging error: nil];
+				} else
+					[cargs addObjectsFromArray: @[ @"--raw", raw, @"--staging", staging ]];
+			}
 		}
 		if (!result) {
 			[cargs addObjectsFromArray: @[ @"--games", GamesDir (), @"--bundle", root, @"--docs", docs ]];
@@ -2566,9 +2603,21 @@ Chip (NSString *t, UIColor *c)
 {
 	forge_import_log_open (Docs ().fileSystemRepresentation);
 	NSString *unity = ZipUnityVersion (zip);
-	forge_import_log ("import %s: Unity %s", zip.lastPathComponent.UTF8String, unity ? unity.UTF8String : "? (version not found in the zip)");
-	// version not readable from the zip (unusual layout): the built-in engine tries, the importer reports what it finds
-	ForgeEngine *e = [self engineFor: unity name: zip.lastPathComponent.stringByDeletingPathExtension what: @"import"];
+	BOOL isGodot = NO;
+	if (!unity) {
+		char gver [64] = "";
+		if (forge_zip_peek_godot (zip.fileSystemRepresentation, gver, sizeof (gver))) {
+			isGodot = YES;
+			forge_import_log ("import %s: Godot %s", zip.lastPathComponent.UTF8String, gver [0] ? gver : "(embedded)");
+		} else {
+			forge_import_log ("import %s: Unity ? (version not found in the zip)", zip.lastPathComponent.UTF8String);
+		}
+	} else {
+		forge_import_log ("import %s: Unity %s", zip.lastPathComponent.UTF8String, unity.UTF8String);
+	}
+	ForgeEngine *e = isGodot
+		? [self engineFor: nil name: zip.lastPathComponent.stringByDeletingPathExtension what: @"import"]
+		: [self engineFor: unity name: zip.lastPathComponent.stringByDeletingPathExtension what: @"import"];
 	if (!e) {
 		// a picked file lives in a temporary inbox: keep it in Documents so it can be imported later
 		if (del) {
@@ -2579,14 +2628,14 @@ Chip (NSString *t, UIColor *c)
 		}
 		return;
 	}
-	[self runImportSteps: @[ @"import" ] unzip: zip deleteAfter: del engine: e];
+	[self runImportSteps: @[ @"import" ] unzip: zip dataOnly: !isGodot deleteAfter: del engine: e];
 }
 - (void)reconvert: (NSDictionary *)g
 {
 	forge_import_log_open (Docs ().fileSystemRepresentation);
 	ForgeEngine *e = [self engineFor: g [@"unity"] name: g [@"name"] what: @"re-convert"];
 	if (e)
-		[self runImportSteps: @[ @"reconvert", g [@"dir"] ] unzip: nil deleteAfter: NO engine: e];
+		[self runImportSteps: @[ @"reconvert", g [@"dir"] ] unzip: nil dataOnly: YES deleteAfter: NO engine: e];
 }
 - (void)autoGenerateControls: (NSDictionary *)g
 {
@@ -2726,14 +2775,20 @@ Chip (NSString *t, UIColor *c)
 	NSString *gameDir = g [@"dir"];
 	NSString *data = [gameDir stringByAppendingPathComponent: @"Data"];
 	NSFileManager *fm = NSFileManager.defaultManager;
-	if (![fm fileExistsAtPath: [data stringByAppendingPathComponent: @"globalgamemanagers"]]) {
+	BOOL isGodot = [g [@"engine"] isEqualToString: @"godot"] || [fm fileExistsAtPath: [data stringByAppendingPathComponent: @"game.pck"]];
+	if (isGodot) {
+		if (![fm fileExistsAtPath: [data stringByAppendingPathComponent: @"game.pck"]]) {
+			Alert (vc, @"Not converted", @"This Godot game has no game.pck. Re-import it.");
+			return;
+		}
+	} else if (![fm fileExistsAtPath: [data stringByAppendingPathComponent: @"globalgamemanagers"]]) {
 		Alert (vc, @"Not converted", @"This game has no converted data. Re-convert it.");
 		return;
 	}
 	ForgeEngine *e = [vc engineFor: g [@"unity"] name: g [@"name"] what: @"play"];
 	if (!e)
 		return;
-	// Unity takes the screen in the orientation the phone is in: turn the launcher to the game's first
+	// Unity/Godot takes the screen in the orientation the phone is in: turn the launcher to the game's first
 	BOOL portraitNow = vc.view.bounds.size.width < vc.view.bounds.size.height;
 	BOOL wantPortrait = [GameOrientation (gameDir) isEqualToString: @"portrait"];
 	if (@available (iOS 16.0, *)) {
@@ -2756,6 +2811,37 @@ Chip (NSString *t, UIColor *c)
 	NSString *gameDir = g [@"dir"];
 	NSString *data = [gameDir stringByAppendingPathComponent: @"Data"];
 	NSFileManager *fm = NSFileManager.defaultManager;
+	SetGameMeta (gameDir, @"played", @((long long) time (NULL)));
+	setenv ("FORGE_ACCENT", AccentHex ().UTF8String, 1);   // the in-game menu uses the launcher theme's accent
+	setenv ("FORGE_DATA_ROOT", gameDir.fileSystemRepresentation, 1);
+	// PC games write next to the .exe (config.json, Logs/): relative paths go to the game's save folder
+	NSString *saves = [[ForgeDir () stringByAppendingPathComponent: @"Saves"] stringByAppendingPathComponent: gameDir.lastPathComponent];
+	[fm createDirectoryAtPath: saves withIntermediateDirectories: YES attributes: nil error: nil];
+	chdir (saves.fileSystemRepresentation);
+	[gameDir writeToFile: [ForgeDir () stringByAppendingPathComponent: @"last-game.txt"] atomically: YES encoding: NSUTF8StringEncoding error: nil];
+
+	if ([e.kind isEqualToString: @"godot"]) {
+		if (!g_godot_run) {
+			Alert (vc, @"Engine failed to load", @"forge_godot_run symbol not found in GodotFramework.");
+			return;
+		}
+		NSString *pck = [data stringByAppendingPathComponent: @"game.pck"];
+		forge_import_log ("play %s on the Godot %s engine", gameDir.lastPathComponent.UTF8String, e.unity.UTF8String);
+		const char *gargv_buf [] = {
+			g_argc > 0 && g_argv ? g_argv [0] : "godot",
+			"--main-pack", pck.fileSystemRepresentation,
+			"--user-data-dir", saves.fileSystemRepresentation,
+			NULL
+		};
+		g_unity_running = YES;
+		g_force_mask = 0;
+		g_godot_delegate = g_godot_run (5, (char **) gargv_buf, _launchOptions);
+		_window.hidden = YES;
+		_window.rootViewController = nil;
+		_vc = nil;
+		return;
+	}
+
 	// the engine's runtime pieces (touch layer, shim) always come from the engine that runs the game
 	NSString *forge = [e.root stringByAppendingPathComponent: @"MonoRuntime/Forge"];
 	NSString *managed = [data stringByAppendingPathComponent: @"Managed"];
@@ -2775,14 +2861,6 @@ Chip (NSString *t, UIColor *c)
 		else
 			[fm copyItemAtPath: [forge stringByAppendingPathComponent: @"ForgeTouch.dll"] toPath: dst error: nil];
 	}
-	SetGameMeta (gameDir, @"played", @((long long) time (NULL)));
-	setenv ("FORGE_ACCENT", AccentHex ().UTF8String, 1);   // the in-game menu uses the launcher theme's accent
-	setenv ("FORGE_DATA_ROOT", gameDir.fileSystemRepresentation, 1);
-	// PC games write next to the .exe (config.json, Logs/): relative paths go to the game's save folder
-	NSString *saves = [[ForgeDir () stringByAppendingPathComponent: @"Saves"] stringByAppendingPathComponent: gameDir.lastPathComponent];
-	[fm createDirectoryAtPath: saves withIntermediateDirectories: YES attributes: nil error: nil];
-	chdir (saves.fileSystemRepresentation);
-	[gameDir writeToFile: [ForgeDir () stringByAppendingPathComponent: @"last-game.txt"] atomically: YES encoding: NSUTF8StringEncoding error: nil];
 	forge_import_log ("play %s on the Unity %s engine", gameDir.lastPathComponent.UTF8String, e.unity.UTF8String);
 
 	Class<ForgeUFWClass> cls = (Class<ForgeUFWClass>) g_engine_bundle.principalClass ?: (Class<ForgeUFWClass>) NSClassFromString (@"UnityFramework");
@@ -2804,7 +2882,7 @@ Chip (NSString *t, UIColor *c)
 
 - (UIInterfaceOrientationMask)application: (UIApplication *)a supportedInterfaceOrientationsForWindow: (UIWindow *)w
 {
-	id ac = g_unity_running ? [g_ufw appController] : nil;
+	id ac = g_unity_running ? (g_godot_delegate ?: [g_ufw appController]) : nil;
 	if (ac && [ac respondsToSelector: @selector (application:supportedInterfaceOrientationsForWindow:)])
 		return [ac application: a supportedInterfaceOrientationsForWindow: w];
 	return LauncherMask ();

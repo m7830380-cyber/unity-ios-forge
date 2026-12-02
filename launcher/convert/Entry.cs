@@ -179,7 +179,13 @@ namespace Forge.Convert
             {
                 Native.Progress("Looking at the game", 0.01f);
                 string data = FindDataDir(raw);
-                if (data == null) throw new UserError("No <Name>_Data folder with globalgamemanagers found in the zip. Zip the game folder that contains <Name>.exe and <Name>_Data.");
+                if (data == null)
+                {
+                    var gpack = GodotConvert.FindPack(raw);
+                    if (gpack != null)
+                        return GodotConvert.Import(raw, L.Games, gpack);
+                    throw new UserError("No Unity <Name>_Data or Godot .pck/.exe found in the import.");
+                }
                 string root = Path.GetDirectoryName(data);
                 if (File.Exists(Path.Combine(root, "GameAssembly.dll")) || Directory.Exists(Path.Combine(data, "il2cpp_data")))
                     throw new UserError("This is an IL2CPP build (GameAssembly.dll): its C# code is compiled to Windows machine code and can't run here. Only Mono builds (with <Name>_Data/Managed/*.dll) work.");
