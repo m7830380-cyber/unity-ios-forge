@@ -38,9 +38,9 @@ jobs:
           LINE=$(echo "$VER" | cut -d. -f1,2)
           MAJ=$(echo "$VER" | cut -d. -f1)
           if [ "$MAJ" = "4" ]; then
-            ACCEPTS='"godot-4.4","godot-4.3","godot-4.2","godot-4.1","godot-4.0"'
+            ACCEPTS='"godot-'"$LINE"'","godot-4.7","godot-4.6","godot-4.5","godot-4.4","godot-4.3","godot-4.2","godot-4.1","godot-4.0"'
           else
-            ACCEPTS='"godot-3.6","godot-3.5","godot-3.4","godot-3.3"'
+            ACCEPTS='"godot-'"$LINE"'","godot-3.6","godot-3.5","godot-3.4","godot-3.3"'
           fi
           {
             echo "GODOT_TAG=$TAG"
