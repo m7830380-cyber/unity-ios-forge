@@ -4,6 +4,7 @@
 
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
+#include <libkern/OSCacheControl.h>
 #include <stdlib.h>
 
 extern "C" int gargc __attribute__((weak));
@@ -13,6 +14,9 @@ void godot_ios_plugins_initialize() {}
 void godot_ios_plugins_deinitialize() {}
 void godot_apple_embedded_plugins_initialize() {}
 void godot_apple_embedded_plugins_deinitialize() {}
+extern "C" __attribute__((weak)) void __clear_cache(void *start, void *end) {
+	sys_icache_invalidate(start, (size_t)((char *)end - (char *)start));
+}
 
 @interface ForgeGodotBridge : NSObject
 @property (nonatomic, strong) id<UIApplicationDelegate> delegate;

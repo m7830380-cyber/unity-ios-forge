@@ -104,12 +104,13 @@ jobs:
             <key>CFBundleVersion</key><string>1</string>
           </dict></plist>
           EOF
-          SWIFT_DIR="$(dirname "$(xcrun --sdk iphoneos -f swiftc)")/../lib/swift/iphoneos"
           SWIFT_FLAGS=""
           if nm -u libgodot-arm64.a 2>/dev/null | grep -q "__swift_FORCE_LOAD_"; then
-            SWIFT_FLAGS="-L$SWIFT_DIR -L$SDK/usr/lib/swift"
-            [ -f "$SWIFT_DIR/libswiftCompatibility56.a" ] && SWIFT_FLAGS="$SWIFT_FLAGS -lswiftCompatibility56"
-            [ -f "$SWIFT_DIR/libswiftCompatibilityConcurrency.a" ] && SWIFT_FLAGS="$SWIFT_FLAGS -lswiftCompatibilityConcurrency"
+            SWIFT_FLAGS="-L$SDK/usr/lib/swift"
+            for lib in libswiftCompatibility56.a libswiftCompatibilityConcurrency.a; do
+              FOUND=$(find "$(xcode-select -p)" -path "*/iphoneos/$lib" 2>/dev/null | head -n 1 || true)
+              [ -n "$FOUND" ] && SWIFT_FLAGS="$SWIFT_FLAGS $FOUND"
+            done
           fi
           "$CC" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
             -dynamiclib -fobjc-arc -std=c++17 \
