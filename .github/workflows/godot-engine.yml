@@ -63,7 +63,8 @@ jobs:
           URL="https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_export_templates.tpz"
           echo "Downloading $URL"
           curl -fSL --retry 3 -o templates.tpz "$URL"
-          unzip -p templates.tpz templates/ios.zip > ios.zip
+          unzip -p templates.tpz templates/ios.zip > ios.zip 2>/dev/null || \
+            unzip -p templates.tpz templates/iphone.zip > ios.zip
           rm -f templates.tpz
           mkdir -p ios-tpl
           unzip -q ios.zip -d ios-tpl
@@ -103,6 +104,13 @@ jobs:
             <key>CFBundleVersion</key><string>1</string>
           </dict></plist>
           EOF
+          SWIFT_DIR="$(dirname "$(xcrun --sdk iphoneos -f swiftc)")/../lib/swift/iphoneos"
+          SWIFT_FLAGS=""
+          if nm -u libgodot-arm64.a 2>/dev/null | grep -q "__swift_FORCE_LOAD_"; then
+            SWIFT_FLAGS="-L$SWIFT_DIR -L$SDK/usr/lib/swift"
+            [ -f "$SWIFT_DIR/libswiftCompatibility56.a" ] && SWIFT_FLAGS="$SWIFT_FLAGS -lswiftCompatibility56"
+            [ -f "$SWIFT_DIR/libswiftCompatibilityConcurrency.a" ] && SWIFT_FLAGS="$SWIFT_FLAGS -lswiftCompatibilityConcurrency"
+          fi
           "$CC" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
             -dynamiclib -fobjc-arc -std=c++17 \
             -install_name "@rpath/GodotFramework.framework/GodotFramework" \
@@ -110,7 +118,9 @@ jobs:
             "$GITHUB_WORKSPACE/launcher/godot/ForgeGodot.mm" \
             libgodot-arm64.a \
             $EXTRA_LIBS \
+            $SWIFT_FLAGS \
             -framework UIKit -framework Foundation -framework Metal -framework MetalKit \
+            -weak_framework MetalFX \
             -framework QuartzCore -framework OpenGLES -framework CoreMotion -framework CoreGraphics \
             -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework GameController \
             -framework CoreHaptics -framework CoreMedia -framework Security -framework WebKit \
