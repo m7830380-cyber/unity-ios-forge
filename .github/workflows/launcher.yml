@@ -56,8 +56,8 @@ jobs:
       - name: Resolve Unity
         id: unity
         run: |
-          # 2021.x exact versions: the Apple-silicon editor's script compiler crashes on macOS 15; use the Intel one (Rosetta)
-          case "$ENGINE_ID" in 2021.*.*) export UNITY_PREFER_ARCH=X86_64;; esac
+          # 2021.x and 2022.1: the Apple-silicon editor's script compiler crashes (SIGBUS/138) on macOS 15; use the Intel one (Rosetta)
+          case "$ENGINE_ID" in 2021.*.*|2022.1|2022.1.*) export UNITY_PREFER_ARCH=X86_64;; esac
           python3 ci/resolve_unity.py "$UNITY_WANT" | tee -a "$GITHUB_OUTPUT"
 
       - name: Restore Unity
