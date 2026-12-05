@@ -17,6 +17,10 @@ void godot_apple_embedded_plugins_deinitialize() {}
 extern "C" __attribute__((weak)) void __clear_cache(void *start, void *end) {
 	sys_icache_invalidate(start, (size_t)((char *)end - (char *)start));
 }
+extern "C" __attribute__((weak)) bool SDL_IsAppleTV(void) { return false; }
+extern "C" __attribute__((weak)) bool SDL_IsIPad(void) {
+	return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+}
 
 @interface ForgeGodotBridge : NSObject
 @property (nonatomic, strong) id<UIApplicationDelegate> delegate;

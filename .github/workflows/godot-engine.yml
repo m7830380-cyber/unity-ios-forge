@@ -52,7 +52,7 @@ jobs:
       - name: Tools
         run: |
           brew install ldid openssl@3 pkg-config >/dev/null 2>&1 || true
-          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1)
+          XC=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1)
           sudo xcode-select -s "${XC:-$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)}"
           xcodebuild -version | head -1
 
@@ -114,6 +114,8 @@ jobs:
             -dynamiclib -fobjc-arc -std=c++17 \
             -install_name "@rpath/GodotFramework.framework/GodotFramework" \
             -Wl,-ObjC -Wl,-u,_main \
+            -Wl,-U,_CADynamicRangeAutomatic -Wl,-U,_CADynamicRangeConstrainedHigh \
+            -Wl,-U,_CADynamicRangeHigh -Wl,-U,_CADynamicRangeStandard -Wl,-U,_MTLTensorDomain \
             "$GITHUB_WORKSPACE/launcher/godot/ForgeGodot.mm" \
             libgodot-arm64.a \
             $EXTRA_LIBS \
