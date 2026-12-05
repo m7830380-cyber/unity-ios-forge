@@ -1938,7 +1938,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 		    else if (code != 200 || ![rel isKindOfClass: NSDictionary.class])
 			    note = [NSString stringWithFormat: @"Engine list unavailable (HTTP %ld).", (long) code];
 		    else {
-			    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern: @"^engine-(\\d+\\.\\d+(?:\\.\\d+[abfp]\\d+)?)\\.zip$" options: 0 error: nil];
+			    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern: @"^engine-((?:godot-)?\\d+\\.\\d+(?:\\.\\d+[abfp]\\d+)?)\\.zip$" options: 0 error: nil];
 			    for (NSDictionary *a in rel [@"assets"]) {
 				    NSString *n = a [@"name"];
 				    if ([n isEqual: @"forge-convert.zip"])
