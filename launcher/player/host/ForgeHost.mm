@@ -2986,11 +2986,120 @@ static NSString *EngineLabel (NSString *ident)
 }
 
 static UIInterfaceOrientationMask g_godot_mask = UIInterfaceOrientationMaskLandscape;
+static CGSize g_godot_aspect = CGSizeZero;
 
 static void
-ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask mask)
+ReadGodotViewportSize (const char *pckPath, int *outW, int *outH)
+{
+	*outW = 0;
+	*outH = 0;
+	FILE *fp = fopen (pckPath, "rb");
+	if (!fp)
+		return;
+	uint8_t hdr [24];
+	if (fread (hdr, 1, 24, fp) != 24 || memcmp (hdr, "GDPC", 4) != 0) {
+		fclose (fp);
+		return;
+	}
+	uint32_t ver, flags;
+	memcpy (&ver, hdr + 4, 4);
+	memcpy (&flags, hdr + 20, 4);
+	uint64_t fbase = 0, dirOff = 0;
+	if (ver >= 2 && fread (&fbase, 8, 1, fp) != 1) { fclose (fp); return; }
+	if ((flags & 2) && fread (&dirOff, 8, 1, fp) != 1) { fclose (fp); return; }
+	if (fseek (fp, 16 * 4, SEEK_CUR) != 0) { fclose (fp); return; }
+	if (ver >= 2 && (flags & 2) && fseeko (fp, (off_t) dirOff, SEEK_SET) != 0) { fclose (fp); return; }
+
+	uint32_t count = 0;
+	if (fread (&count, 4, 1, fp) != 1 || count > 200000) { fclose (fp); return; }
+	uint64_t projOff = 0, projSize = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t plen = 0;
+		if (fread (&plen, 4, 1, fp) != 1 || plen > 4096) break;
+		char pbuf [4097];
+		if (fread (pbuf, 1, plen, fp) != plen) break;
+		pbuf [plen] = 0;
+		uint64_t off = 0, sz = 0;
+		if (fread (&off, 8, 1, fp) != 1 || fread (&sz, 8, 1, fp) != 1) break;
+		if (fseek (fp, 16 + (ver >= 2 ? 4 : 0), SEEK_CUR) != 0) break;
+		if (strcmp (pbuf, "res://project.binary") == 0) {
+			projOff = fbase + off;
+			projSize = sz;
+			break;
+		}
+	}
+	if (!projSize || projSize > 1024 * 1024 || fseeko (fp, (off_t) projOff, SEEK_SET) != 0) {
+		fclose (fp);
+		return;
+	}
+	std::vector<uint8_t> buf ((size_t) projSize);
+	if (fread (buf.data (), 1, (size_t) projSize, fp) != (size_t) projSize) {
+		fclose (fp);
+		return;
+	}
+	fclose (fp);
+	if (buf.size () < 8 || memcmp (buf.data (), "ECFG", 4) != 0)
+		return;
+	uint32_t n = 0;
+	memcpy (&n, buf.data () + 4, 4);
+	size_t pos = 8;
+	for (uint32_t i = 0; i < n && pos + 8 <= buf.size (); i++) {
+		uint32_t klen = 0;
+		memcpy (&klen, buf.data () + pos, 4); pos += 4;
+		if (pos + klen + 4 > buf.size ()) break;
+		const char *key = (const char *) (buf.data () + pos); pos += klen;
+		uint32_t vlen = 0;
+		memcpy (&vlen, buf.data () + pos, 4); pos += 4;
+		if (pos + vlen > buf.size ()) break;
+		if (vlen >= 8) {
+			uint32_t vtype = 0;
+			int32_t val = 0;
+			memcpy (&vtype, buf.data () + pos, 4);
+			memcpy (&val, buf.data () + pos + 4, 4);
+			if (vtype == 2) {
+				if (klen == 34 && memcmp (key, "display/window/size/viewport_width", 34) == 0)
+					*outW = val;
+				else if (klen == 35 && memcmp (key, "display/window/size/viewport_height", 35) == 0)
+					*outH = val;
+			}
+		}
+		pos += vlen;
+	}
+}
+
+static void
+FitGodotView (UIViewController *rvc)
+{
+	if (!rvc || g_godot_aspect.width <= 0 || g_godot_aspect.height <= 0)
+		return;
+	UIWindow *win = rvc.view.window;
+	if (!win)
+		return;
+	win.backgroundColor = UIColor.blackColor;
+	CGRect wb = win.bounds;
+	if (wb.size.width <= 0 || wb.size.height <= 0)
+		return;
+	CGFloat winAspect = wb.size.width / wb.size.height;
+	CGFloat gameAspect = g_godot_aspect.width / g_godot_aspect.height;
+	if (fabs (winAspect - gameAspect) < 0.15)
+		return;
+	CGRect fit = wb;
+	if (winAspect > gameAspect) {
+		fit.size.width = floor (wb.size.height * gameAspect);
+		fit.origin.x = floor ((wb.size.width - fit.size.width) * 0.5);
+	} else {
+		fit.size.height = floor (wb.size.width / gameAspect);
+		fit.origin.y = floor ((wb.size.height - fit.size.height) * 0.5);
+	}
+	if (!CGRectEqualToRect (rvc.view.frame, fit))
+		rvc.view.frame = fit;
+}
+
+static void
+ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask mask, int gw, int gh)
 {
 	g_godot_mask = mask;
+	g_godot_aspect = (gw > 0 && gh > 0) ? CGSizeMake ((CGFloat) gw, (CGFloat) gh) : CGSizeZero;
 	UIViewController *rvc = [del respondsToSelector: @selector(window)] ? del.window.rootViewController : nil;
 	Class cls = rvc ? [rvc class] : (NSClassFromString (@"GDTViewController") ?: NSClassFromString (@"ViewController"));
 	if (cls) {
@@ -2998,6 +3107,16 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 		IMP imp = imp_implementationWithBlock (^UIInterfaceOrientationMask(id _self) { return g_godot_mask; });
 		if (m) method_setImplementation (m, imp);
 		else class_addMethod (cls, @selector(supportedInterfaceOrientations), imp, "Q@:");
+
+		SEL laySel = @selector(viewDidLayoutSubviews);
+		Method lm = class_getInstanceMethod (cls, laySel);
+		IMP origLay = lm ? method_getImplementation (lm) : NULL;
+		IMP newLay = imp_implementationWithBlock (^(id _self) {
+			if (origLay) ((void (*)(id, SEL)) origLay) (_self, laySel);
+			FitGodotView ((UIViewController *) _self);
+		});
+		if (lm) method_setImplementation (lm, newLay);
+		else class_addMethod (cls, laySel, newLay, "v@:");
 	}
 	if (rvc) {
 		if (@available (iOS 16.0, *)) {
@@ -3008,6 +3127,7 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 				                               errorHandler: ^(NSError *e) {}];
 		}
 		[UIViewController attemptRotationToDeviceOrientation];
+		FitGodotView (rvc);
 	}
 }
 
@@ -3040,6 +3160,8 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 			"--user-data-dir", saves.fileSystemRepresentation,
 			NULL
 		};
+		int gw = 0, gh = 0;
+		ReadGodotViewportSize (pck.fileSystemRepresentation, &gw, &gh);
 		g_unity_running = YES;
 		g_force_mask = 0;
 		g_godot_delegate = g_godot_run (5, (char **) gargv_buf, _launchOptions);
@@ -3047,7 +3169,7 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 		UIInterfaceOrientationMask gmask = [go isEqualToString: @"portrait"] ? UIInterfaceOrientationMaskPortrait
 		                                 : [go isEqualToString: @"auto"]     ? UIInterfaceOrientationMaskAllButUpsideDown
 		                                                                    : UIInterfaceOrientationMaskLandscape;
-		ForceGodotOrientation (g_godot_delegate, gmask);
+		ForceGodotOrientation (g_godot_delegate, gmask, gw, gh);
 		_window.hidden = YES;
 		_window.rootViewController = nil;
 		_vc = nil;
