@@ -50,8 +50,8 @@ namespace ForgeTouch
 
         bool twoFinger;
         float twoStartTime, twoPrevDist, twoMoved;
-        Vector2 twoPrevCenter;
-        bool guiToggledMenu, touchDiagLogged, hasLegacyTouch;
+        Vector2 twoPrevCenter, uiTap, uiDrag;
+        bool guiToggledMenu, touchDiagLogged, hasLegacyTouch, hasUiTap, hasUiDrag;
         string lastDiagScene;
         readonly Dictionary<int, Finger> fingers = new Dictionary<int, Finger>();
         readonly HashSet<string> toggled = new HashSet<string>();
@@ -445,6 +445,7 @@ namespace ForgeTouch
             Input.simulateMouseWithTouches = true;
             InputSystemShim.SyncTouchscreen(PlayMode && hasLegacyTouch);
             LogSceneDiag();
+            hasUiDrag = false;
             if (Screen.width != lastW || Screen.height != lastH)
             {
                 // rotated: control indices / positions changed under the fingers
@@ -554,6 +555,11 @@ namespace ForgeTouch
                         wheelPhase[fi.control] = (wheelPhase.TryGetValue(fi.control, out var ph) ? ph : 0) + d.y;
                     }
                 }
+                else if (fi.control == -2)
+                {
+                    uiDrag = gp;
+                    hasUiDrag = true;
+                }
                 else if (fi.pointer)
                 {
                     if (Trackpad)
@@ -580,10 +586,18 @@ namespace ForgeTouch
 
                 if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
                 {
-                    if (t.phase == TouchPhase.Ended && !editing && !guiToggledMenu && MenuButtonRect().Contains(gp) && MenuButtonRect().Contains(fi.start))
+                    if (t.phase == TouchPhase.Ended && fi.control == -2 && fi.moved < 24f * Ui)
                     {
-                        menuOpen = !menuOpen;
-                        quitArmedAt = -10;
+                        if (!editing && !guiToggledMenu && MenuButtonRect().Contains(gp) && MenuButtonRect().Contains(fi.start))
+                        {
+                            menuOpen = !menuOpen;
+                            quitArmedAt = -10;
+                        }
+                        else
+                        {
+                            uiTap = gp;
+                            hasUiTap = true;
+                        }
                     }
                     if (fi.control >= 0) { stickVec.Remove(fi.control); stickOrigin.Remove(fi.control); }
                     if (fi.pointer && !fi.gesture)
@@ -911,6 +925,7 @@ namespace ForgeTouch
                 var size = sToast.CalcSize(content);
                 GUI.Label(new Rect((W - size.x) / 2, H - size.y - 26 * s, size.x, size.y), content, sToast);
             }
+            if (Event.current.type == EventType.Repaint) hasUiTap = false;
             GUI.color = oldColor;
         }
 
@@ -1027,7 +1042,7 @@ namespace ForgeTouch
             float a = recent ? 0.95f : 0.45f;
             if (editing)
             {
-                if (GUI.Button(r, "OK", sBtnOn)) StopEditing(true);
+                if (GUI.Button(r, "OK", sBtnOn) || UiTapRect(r)) StopEditing(true);
                 return;
             }
             GUI.color = new Color(1, 1, 1, a);
@@ -1041,11 +1056,26 @@ namespace ForgeTouch
         }
 
         // ---- widgets --------------------------------------------------------------------------------
+        bool UiTapRect(Rect localRect)
+        {
+            if (!hasUiTap || Event.current.type != EventType.Repaint) return false;
+            var sp = GUIUtility.GUIToScreenPoint(localRect.position);
+            if (!new Rect(sp.x, sp.y, localRect.width, localRect.height).Contains(uiTap)) return false;
+            hasUiTap = false;
+            return true;
+        }
+
+        bool LayoutBtn(string t, GUIStyle st, params GUILayoutOption[] opts)
+        {
+            bool clicked = GUILayout.Button(t, st, opts);
+            return clicked || UiTapRect(GUILayoutUtility.GetLastRect());
+        }
+
         bool Btn(string t, bool on = false, float w = 0, float h = 44)
         {
             float s = Ui;
-            return w > 0 ? GUILayout.Button(t, on ? sBtnOn : sBtn, GUILayout.Height(h * s), GUILayout.Width(w * s))
-                         : GUILayout.Button(t, on ? sBtnOn : sBtn, GUILayout.Height(h * s));
+            return w > 0 ? LayoutBtn(t, on ? sBtnOn : sBtn, GUILayout.Height(h * s), GUILayout.Width(w * s))
+                         : LayoutBtn(t, on ? sBtnOn : sBtn, GUILayout.Height(h * s));
         }
 
         int Segmented(int cur, string[] opts, float h = 40)
@@ -1053,7 +1083,7 @@ namespace ForgeTouch
             int r = cur;
             GUILayout.BeginHorizontal();
             for (int i = 0; i < opts.Length; i++)
-                if (GUILayout.Button(opts[i], i == cur ? sBtnOn : sBtn, GUILayout.Height(h * Ui))) r = i;
+                if (LayoutBtn(opts[i], i == cur ? sBtnOn : sBtn, GUILayout.Height(h * Ui))) r = i;
             GUILayout.EndHorizontal();
             return r;
         }
@@ -1064,7 +1094,7 @@ namespace ForgeTouch
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, sLabel, GUILayout.Height(40 * s));
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(v ? "On" : "Off", v ? sBtnOn : sBtn, GUILayout.Height(38 * s), GUILayout.Width(84 * s))) v = !v;
+            if (LayoutBtn(v ? "On" : "Off", v ? sBtnOn : sBtn, GUILayout.Height(38 * s), GUILayout.Width(84 * s))) v = !v;
             GUILayout.EndHorizontal();
             return v;
         }
@@ -1077,7 +1107,16 @@ namespace ForgeTouch
             GUILayout.FlexibleSpace();
             GUILayout.Label(value, sDim, GUILayout.Height(24 * s));
             GUILayout.EndHorizontal();
-            return GUILayout.HorizontalSlider(v, min, max, sTrack, sThumb);
+            float nv = GUILayout.HorizontalSlider(v, min, max, sTrack, sThumb);
+            if (hasUiDrag && Event.current.type == EventType.Repaint)
+            {
+                var r = GUILayoutUtility.GetLastRect();
+                var sp = GUIUtility.GUIToScreenPoint(r.position);
+                var sr = new Rect(sp.x, sp.y - 10 * s, r.width, r.height + 20 * s);
+                if (sr.Contains(uiDrag))
+                    nv = Mathf.Lerp(min, max, Mathf.InverseLerp(sr.x, sr.xMax, uiDrag.x));
+            }
+            return nv;
         }
 
         void Header(string title, float s)
@@ -1096,8 +1135,8 @@ namespace ForgeTouch
             GUILayout.FlexibleSpace();
             string[] tabs = { "Controls", "Display", "Game" };
             for (int i = 0; i < tabs.Length; i++)
-                if (GUILayout.Button(tabs[i], i == menuTab ? sTabOn : sTab, GUILayout.Height(36 * s))) { menuTab = i; quitArmedAt = -10; }
-            if (GUILayout.Button("X", sTab, GUILayout.Height(36 * s), GUILayout.Width(44 * s))) menuOpen = false;
+                if (LayoutBtn(tabs[i], i == menuTab ? sTabOn : sTab, GUILayout.Height(36 * s))) { menuTab = i; quitArmedAt = -10; }
+            if (LayoutBtn("X", sTab, GUILayout.Height(36 * s), GUILayout.Width(44 * s))) menuOpen = false;
             GUILayout.EndHorizontal();
             GUILayout.Space(8 * s);
 
@@ -1177,7 +1216,7 @@ namespace ForgeTouch
                 GUILayout.Label("One tap of a key the layout doesn't have (F5 / F9: quick save / load in many games).", sDim);
                 GUILayout.FlexibleSpace();
                 bool armed = Time.unscaledTime - quitArmedAt < 3f;
-                if (GUILayout.Button(armed ? "Tap again to quit" : "Quit game", sBtnDanger, GUILayout.Height(46 * s)))
+                if (LayoutBtn(armed ? "Tap again to quit" : "Quit game", sBtnDanger, GUILayout.Height(46 * s)))
                 {
                     if (armed) Quit();
                     else quitArmedAt = Time.unscaledTime;
@@ -1296,7 +1335,7 @@ namespace ForgeTouch
                 GUILayout.Label("Label", sLabel, GUILayout.Height(40 * s), GUILayout.Width(56 * s));
                 c.label = GUILayout.TextField(c.label ?? "", 12, sField, GUILayout.Height(40 * s));
                 if (Btn("Duplicate", false, 0, 40)) Duplicate(c);
-                if (GUILayout.Button("Delete", sBtnDanger, GUILayout.Height(40 * s))) { Delete(); }
+                if (LayoutBtn("Delete", sBtnDanger, GUILayout.Height(40 * s))) { Delete(); }
                 GUILayout.EndHorizontal();
             }
             else if (c.type == "stick" || c.type == "dpad")
@@ -1315,14 +1354,14 @@ namespace ForgeTouch
                     if (Btn(c.floating ? "Floating" : "Fixed", c.floating, 0, 40)) c.floating = !c.floating;
                 }
                 if (Btn("Duplicate", false, 0, 40)) Duplicate(c);
-                if (GUILayout.Button("Delete", sBtnDanger, GUILayout.Height(40 * s))) { Delete(); }
+                if (LayoutBtn("Delete", sBtnDanger, GUILayout.Height(40 * s))) { Delete(); }
                 GUILayout.EndHorizontal();
             }
             else
             {
                 GUILayout.BeginHorizontal();
                 if (Btn("Duplicate", false, 0, 40)) Duplicate(c);
-                if (GUILayout.Button("Delete", sBtnDanger, GUILayout.Height(40 * s))) { Delete(); }
+                if (LayoutBtn("Delete", sBtnDanger, GUILayout.Height(40 * s))) { Delete(); }
                 GUILayout.EndHorizontal();
             }
             GUILayout.EndArea();
@@ -1336,7 +1375,7 @@ namespace ForgeTouch
             GUILayout.BeginHorizontal();
             Header("Start from a preset", s);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("X", sTab, GUILayout.Height(36 * s), GUILayout.Width(44 * s))) presetsOpen = false;
+            if (LayoutBtn("X", sTab, GUILayout.Height(36 * s), GUILayout.Width(44 * s))) presetsOpen = false;
             GUILayout.EndHorizontal();
             GUILayout.Label("Replaces the " + (Portrait ? "portrait" : "landscape") + " layout. Cancel in the bar above undoes it.", sDim);
             GUILayout.Space(6 * s);
@@ -1368,7 +1407,7 @@ namespace ForgeTouch
                           "Direction keys: " + new[] { "", "", "Up", "Down", "Left", "Right" }[picker];
             Header(what, s);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("X", sTab, GUILayout.Height(36 * s), GUILayout.Width(44 * s))) picker = 0;
+            if (LayoutBtn("X", sTab, GUILayout.Height(36 * s), GUILayout.Width(44 * s))) picker = 0;
             GUILayout.EndHorizontal();
             pickerGroup = Segmented(pickerGroup, Keys.GroupNames, 36);
             GUILayout.Space(4 * s);
@@ -1381,7 +1420,7 @@ namespace ForgeTouch
             {
                 GUILayout.BeginHorizontal();
                 for (int j = i; j < Mathf.Min(keys.Length, i + perRow); j++)
-                    if (GUILayout.Button(Keys.Short(keys[j]), keys[j] == current ? sBtnOn : sBtn, GUILayout.Height(42 * s), GUILayout.Width(bw))) chosen = keys[j];
+                    if (LayoutBtn(Keys.Short(keys[j]), keys[j] == current ? sBtnOn : sBtn, GUILayout.Height(42 * s), GUILayout.Width(bw))) chosen = keys[j];
                 GUILayout.EndHorizontal();
             }
             if (picker == 6)
