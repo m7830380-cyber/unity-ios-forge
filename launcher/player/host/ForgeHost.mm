@@ -831,6 +831,7 @@ FallbackLayoutFromInputs (NSDictionary *inputs)
 	BOOL mouseLook = [inputs [@"usesMouseLook"] boolValue] || [inputs [@"usesCursorLock"] boolValue];
 	NSArray *axes = [inputs [@"axes"] isKindOfClass: NSArray.class] ? inputs [@"axes"] : @[];
 	NSArray *keys = [inputs [@"keys"] isKindOfClass: NSArray.class] ? inputs [@"keys"] : @[];
+	NSArray *buttons = [inputs [@"buttons"] isKindOfClass: NSArray.class] ? inputs [@"buttons"] : @[];
 
 	NSMutableSet *keyNames = [NSMutableSet new];
 	for (NSDictionary *k in keys)
@@ -889,6 +890,42 @@ FallbackLayoutFromInputs (NSDictionary *inputs)
 			[controls addObject: @{
 				@"type": @"button", @"x": @(rightPos [ri][0]), @"y": @(rightPos [ri][1]), @"size": @0.13,
 				@"key": name, @"label": ShortLabelForKey (name, where), @"mode": mouseLook ? @"play" : @"all"
+			}];
+			ri++;
+		}
+	}
+	NSDictionary *btnKeyMap = @{
+		@"jump": @"Space", @"fire1": @"Mouse0", @"fire2": @"Mouse1", @"fire3": @"LeftShift",
+		@"submit": @"Return", @"cancel": @"Escape", @"use": @"E", @"interact": @"E",
+		@"attack": @"F", @"sprint": @"LeftShift", @"run": @"LeftShift",
+		@"crouch": @"C", @"duck": @"C", @"restart": @"R"
+	};
+	NSMutableSet *usedKeys = [NSMutableSet new];
+	for (NSDictionary *c in controls)
+		if ([c [@"key"] isKindOfClass: NSString.class])
+			[usedKeys addObject: c [@"key"]];
+	for (NSDictionary *b in buttons) {
+		NSString *bname = [b isKindOfClass: NSDictionary.class] ? b [@"name"] : nil;
+		if (![bname isKindOfClass: NSString.class] || !bname.length)
+			continue;
+		NSString *lw = bname.lowercaseString;
+		if ([lw isEqualToString: @"cheat"] || [lw isEqualToString: @"debug"])
+			continue;
+		NSString *mappedKey = btnKeyMap [lw] ?: bname;
+		if ([usedKeys containsObject: mappedKey])
+			continue;
+		[usedKeys addObject: mappedKey];
+		BOOL isMenuBtn = [lw isEqualToString: @"cancel"] || [lw isEqualToString: @"restart"];
+		if (isMenuBtn && ti < 3) {
+			[controls addObject: @{
+				@"type": @"button", @"x": @(topPos [ti][0]), @"y": @(topPos [ti][1]), @"size": @0.10,
+				@"key": mappedKey, @"label": bname.length > 6 ? [bname substringToIndex: 6] : bname, @"mode": @"all"
+			}];
+			ti++;
+		} else if (!isMenuBtn && ri < 6) {
+			[controls addObject: @{
+				@"type": @"button", @"x": @(rightPos [ri][0]), @"y": @(rightPos [ri][1]), @"size": @0.13,
+				@"key": mappedKey, @"label": bname.length > 6 ? [bname substringToIndex: 6] : bname, @"mode": mouseLook ? @"play" : @"all"
 			}];
 			ri++;
 		}

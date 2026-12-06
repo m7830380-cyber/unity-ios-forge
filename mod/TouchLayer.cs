@@ -61,6 +61,9 @@ namespace ForgeTouch
         readonly HashSet<int> pressed = new HashSet<int>();
         readonly HashSet<KeyCode> held = new HashSet<KeyCode>();
         readonly HashSet<KeyCode> heldLast = new HashSet<KeyCode>();
+        readonly HashSet<string> btnHeld = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> btnHeldLast = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static readonly System.Reflection.MethodInfo setVBtnMethod = typeof(VInput).GetMethod("SetButton", new[] { typeof(string), typeof(bool) });
         readonly bool[] mouseHeld = new bool[3];
 
         void Awake()
@@ -464,6 +467,7 @@ namespace ForgeTouch
             if (dt > 0) fpsSmooth = fpsSmooth <= 0 ? 1f / dt : Mathf.Lerp(fpsSmooth, 1f / dt, 0.05f);
 
             held.Clear();
+            btnHeld.Clear();
             for (int b = 0; b < 3; b++) mouseHeld[b] = false;
             pressed.Clear();
             Vector2 look = Vector2.zero;
@@ -616,7 +620,12 @@ namespace ForgeTouch
                 {
                     var c = list[i];
                     if (!Active(c)) continue;
-                    if (c.type == "button" && (c.toggle ? toggled.Contains(Key(c)) : pressed.Contains(i))) Hold(c.key);
+                    if (c.type == "button" && (c.toggle ? toggled.Contains(Key(c)) : pressed.Contains(i)))
+                    {
+                        Hold(c.key);
+                        if (!string.IsNullOrEmpty(c.label)) btnHeld.Add(c.label);
+                        if (!string.IsNullOrEmpty(c.key) && Keys.Parse(c.key) == KeyCode.None) btnHeld.Add(c.key);
+                    }
                     else if ((c.type == "stick" || c.type == "dpad") && stickVec.TryGetValue(i, out var v))
                     {
                         float dead = c.type == "dpad" ? 0.38f : 0.3f;
@@ -634,6 +643,13 @@ namespace ForgeTouch
             foreach (var k in held) VInput.SetKey(k, true);
             heldLast.Clear();
             foreach (var k in held) heldLast.Add(k);
+            if (setVBtnMethod != null)
+            {
+                foreach (var bn in btnHeldLast) if (!btnHeld.Contains(bn)) setVBtnMethod.Invoke(null, new object[] { bn, false });
+                foreach (var bn in btnHeld) setVBtnMethod.Invoke(null, new object[] { bn, true });
+            }
+            btnHeldLast.Clear();
+            foreach (var bn in btnHeld) btnHeldLast.Add(bn);
             for (int b = 0; b < 3; b++) VInput.SetMouseButton(b, mouseHeld[b]);
             if (look != Vector2.zero)
             {

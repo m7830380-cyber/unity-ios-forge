@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ForgeShim
@@ -61,6 +62,18 @@ namespace ForgeShim
         }
         public static bool IsVirtualKeyHeld(KeyCode k) { int i = (int)k; return i > 0 && i < MaxKey && keyWant[i]; }
 
+        // ---- virtual named buttons (Input.GetButton / GetButtonDown / GetButtonUp) --------------
+        static readonly HashSet<string> btnWant = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static HashSet<string> btnCur = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static HashSet<string> btnPrev = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public static void SetButton(string name, bool held)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            if (held) btnWant.Add(name);
+            else btnWant.Remove(name);
+        }
+
         public static int Frame { get; private set; }
 
         /// Called once per frame by the touch layer before any game Update runs: commits the wanted
@@ -91,6 +104,11 @@ namespace ForgeShim
             VMouseDelta = Vector2.zero;
             inputStringThisFrame = VInputString;
             VInputString = "";
+            var tmpBtn = btnPrev;
+            btnPrev = btnCur;
+            tmpBtn.Clear();
+            foreach (var b in btnWant) tmpBtn.Add(b);
+            btnCur = tmpBtn;
         }
 
         // ---- read-only view for the Input System bridge (ForgeInputSystem.dll) -------------------
@@ -148,17 +166,29 @@ namespace ForgeShim
         public static bool anyKeyDown => Virtual ? anyVirtualKeyDown || GetMouseButtonDown(0) || GetMouseButtonDown(1) || Input.anyKeyDown : Input.anyKeyDown;
 
         // Legacy "Mouse X/Y" axes are pointer delta * 0.1 (Input Manager default sensitivity).
-        public static float GetAxis(string axis) => Virtual ? VirtualAxis(axis) : SafeAxis(axis, false);
-        public static float GetAxisRaw(string axis) => Virtual ? VirtualAxis(axis) : SafeAxis(axis, true);
-        static float VirtualAxis(string axis)
+        public static float GetAxis(string axis) => Virtual ? VirtualAxis(axis, false) : SafeAxis(axis, false);
+        public static float GetAxisRaw(string axis) => Virtual ? VirtualAxis(axis, true) : SafeAxis(axis, true);
+        static float VirtualAxis(string axis, bool raw)
         {
             switch (axis)
             {
                 case "Mouse ScrollWheel": return scrollThisFrame.y * 0.1f;
                 case "Mouse X": return mouseDeltaThisFrame.x * 0.1f;
                 case "Mouse Y": return mouseDeltaThisFrame.y * 0.1f;
+                case "Horizontal":
+                {
+                    float v = (VKey((int)KeyCode.D) || VKey((int)KeyCode.RightArrow) ? 1f : 0f)
+                            - (VKey((int)KeyCode.A) || VKey((int)KeyCode.LeftArrow) ? 1f : 0f);
+                    return v != 0f ? v : SafeAxis(axis, raw);
+                }
+                case "Vertical":
+                {
+                    float v = (VKey((int)KeyCode.W) || VKey((int)KeyCode.UpArrow) ? 1f : 0f)
+                            - (VKey((int)KeyCode.S) || VKey((int)KeyCode.DownArrow) ? 1f : 0f);
+                    return v != 0f ? v : SafeAxis(axis, raw);
+                }
             }
-            return SafeAxis(axis, false);
+            return SafeAxis(axis, raw);
         }
         // An axis missing from the Input Manager throws; on iOS that must never break a frame.
         static float SafeAxis(string axis, bool raw)
@@ -166,9 +196,59 @@ namespace ForgeShim
             try { return raw ? Input.GetAxisRaw(axis) : Input.GetAxis(axis); }
             catch (Exception) { return 0f; }
         }
-        public static bool GetButton(string b) { try { return Input.GetButton(b); } catch (Exception) { return false; } }
-        public static bool GetButtonDown(string b) { try { return Input.GetButtonDown(b); } catch (Exception) { return false; } }
-        public static bool GetButtonUp(string b) { try { return Input.GetButtonUp(b); } catch (Exception) { return false; } }
+        static KeyCode ButtonFallbackKey(string b)
+        {
+            if (string.IsNullOrEmpty(b)) return KeyCode.None;
+            switch (b.ToLowerInvariant())
+            {
+                case "jump": return KeyCode.Space;
+                case "fire1": return KeyCode.Mouse0;
+                case "fire2": return KeyCode.Mouse1;
+                case "fire3": return KeyCode.LeftShift;
+                case "submit": return KeyCode.Return;
+                case "cancel": return KeyCode.Escape;
+                case "use":
+                case "interact": return KeyCode.E;
+                case "attack": return KeyCode.F;
+                case "sprint":
+                case "run": return KeyCode.LeftShift;
+                case "crouch":
+                case "duck": return KeyCode.C;
+                case "restart": return KeyCode.R;
+                case "cheat": return KeyCode.BackQuote;
+                default: return KeyCode.None;
+            }
+        }
+        public static bool GetButton(string b)
+        {
+            if (Virtual)
+            {
+                if (!string.IsNullOrEmpty(b) && btnCur.Contains(b)) return true;
+                var fk = ButtonFallbackKey(b);
+                if (fk != KeyCode.None && GetKey(fk)) return true;
+            }
+            try { return Input.GetButton(b); } catch (Exception) { return false; }
+        }
+        public static bool GetButtonDown(string b)
+        {
+            if (Virtual)
+            {
+                if (!string.IsNullOrEmpty(b) && btnCur.Contains(b) && !btnPrev.Contains(b)) return true;
+                var fk = ButtonFallbackKey(b);
+                if (fk != KeyCode.None && GetKeyDown(fk)) return true;
+            }
+            try { return Input.GetButtonDown(b); } catch (Exception) { return false; }
+        }
+        public static bool GetButtonUp(string b)
+        {
+            if (Virtual)
+            {
+                if (!string.IsNullOrEmpty(b) && !btnCur.Contains(b) && btnPrev.Contains(b)) return true;
+                var fk = ButtonFallbackKey(b);
+                if (fk != KeyCode.None && GetKeyUp(fk)) return true;
+            }
+            try { return Input.GetButtonUp(b); } catch (Exception) { return false; }
+        }
 
         public static string inputString => Virtual ? inputStringThisFrame + Input.inputString : Input.inputString;
         public static string compositionString => Input.compositionString;
