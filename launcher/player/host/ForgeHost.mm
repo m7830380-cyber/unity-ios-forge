@@ -938,21 +938,27 @@ GitHubRequest (NSString *url, NSString *accept)
 //   forge-touch.zip   -> Forge/Touch   (the in-game touch layer: ForgeTouch-ns20.dll for 2019-2021 engines,
 //                                       ForgeTouch-ns21.dll for 2022+; copied into the game at Play)
 static void
-UpdateComponent (NSDictionary *asset, NSURLSession *session, NSString *name, NSString *mustHave)
+UpdateComponent (NSDictionary *asset, NSURLSession *session, NSString *name, NSString *mustHave, BOOL force, void (^done)(NSString *err))
 {
 	NSFileManager *fm = NSFileManager.defaultManager;
 	NSString *dir = [ForgeDir () stringByAppendingPathComponent: name];
 	NSString *stampFile = [dir stringByAppendingPathComponent: @"stamp.txt"];
 	NSString *stamp = [NSString stringWithFormat: @"%@ %@", asset [@"updated_at"], asset [@"size"]];
 	NSString *have = [NSString stringWithContentsOfFile: stampFile encoding: NSUTF8StringEncoding error: nil];
-	if ([have isEqualToString: stamp] && [fm fileExistsAtPath: [dir stringByAppendingPathComponent: mustHave]])
+	if (!force && [have isEqualToString: stamp] && [fm fileExistsAtPath: [dir stringByAppendingPathComponent: mustHave]]) {
+		if (done)
+			dispatch_async (dispatch_get_main_queue (), ^{ done (nil); });
 		return;
+	}
 	NSMutableURLRequest *r = Token () ? GitHubRequest (asset [@"url"], @"application/octet-stream")
 	                                  : GitHubRequest (asset [@"browser_download_url"], @"application/octet-stream");
 	NSURLSessionDownloadTask *t = [session downloadTaskWithRequest: r completionHandler: ^(NSURL *loc, NSURLResponse *resp, NSError *error) {
 		NSInteger code = [resp isKindOfClass: NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *) resp).statusCode : 0;
 		if (!loc || code != 200) {
-			forge_import_log ("%s update: download failed (HTTP %ld)", name.UTF8String, (long) code);
+			NSString *msg = [NSString stringWithFormat: @"HTTP %ld%@", (long) code, error ? [@": " stringByAppendingString: error.localizedDescription] : @""];
+			forge_import_log ("%s update: download failed (%s)", name.UTF8String, msg.UTF8String);
+			if (done)
+				dispatch_async (dispatch_get_main_queue (), ^{ done (msg); });
 			return;
 		}
 		NSString *tmp = [ForgeDir () stringByAppendingPathComponent: [@".new-" stringByAppendingString: name]];
@@ -961,14 +967,19 @@ UpdateComponent (NSDictionary *asset, NSURLSession *session, NSString *name, NSS
 		char msg [256] = "";
 		if (forge_unzip_ex (loc.path.fileSystemRepresentation, tmp.fileSystemRepresentation, 0, msg, sizeof (msg)) != 0 ||
 		    ![fm fileExistsAtPath: [tmp stringByAppendingPathComponent: mustHave]]) {
-			forge_import_log ("%s update: bad zip %s", name.UTF8String, msg);
+			NSString *emsg = [NSString stringWithFormat: @"bad zip %s", msg];
+			forge_import_log ("%s update: %s", name.UTF8String, emsg.UTF8String);
 			[fm removeItemAtPath: tmp error: nil];
+			if (done)
+				dispatch_async (dispatch_get_main_queue (), ^{ done (emsg); });
 			return;
 		}
 		[stamp writeToFile: [tmp stringByAppendingPathComponent: @"stamp.txt"] atomically: YES encoding: NSUTF8StringEncoding error: nil];
 		[fm removeItemAtPath: dir error: nil];
 		[fm moveItemAtPath: tmp toPath: dir error: nil];
 		forge_import_log ("%s updated (%s)", name.UTF8String, [asset [@"updated_at"] UTF8String]);
+		if (done)
+			dispatch_async (dispatch_get_main_queue (), ^{ done (nil); });
 	}];
 	[t resume];
 }
@@ -1246,6 +1257,8 @@ progress_cb (const char *msg, float frac)
 @property (nonatomic, strong) NSArray<NSDictionary *> *zips;            // name, path, unity
 @property (nonatomic, strong) NSArray<ForgeEngine *> *engines;
 @property (nonatomic, strong) NSArray<NSDictionary *> *catalog;         // line (engine id: line or exact version), asset
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *compAssets;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *compStatus;
 @property (nonatomic, strong) NSMutableSet<NSString *> *expanded;       // Unity lines opened in the download list
 @property (nonatomic, strong) NSArray<NSString *> *missing;             // lines needed by games/zips, not installed
 @property (nonatomic, copy) NSString *catalogNote;
@@ -1939,18 +1952,24 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 			    note = [NSString stringWithFormat: @"Engine list unavailable (HTTP %ld).", (long) code];
 		    else {
 			    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern: @"^engine-((?:godot-)?\\d+\\.\\d+(?:\\.\\d+[abfp]\\d+)?)\\.zip$" options: 0 error: nil];
+			    NSMutableDictionary *comps = [NSMutableDictionary new];
 			    for (NSDictionary *a in rel [@"assets"]) {
 				    NSString *n = a [@"name"];
-				    if ([n isEqual: @"forge-convert.zip"])
-					    UpdateComponent (a, ForgeDownloads.shared.session, @"Convert", @"ForgeConvert.dll");
-				    if ([n isEqual: @"forge-touch.zip"])
-					    UpdateComponent (a, ForgeDownloads.shared.session, @"Touch", @"ForgeTouch-ns21.dll");
+				    if ([n isEqual: @"forge-convert.zip"]) {
+					    comps [@"Convert"] = a;
+					    UpdateComponent (a, ForgeDownloads.shared.session, @"Convert", @"ForgeConvert.dll", NO, nil);
+				    }
+				    if ([n isEqual: @"forge-touch.zip"]) {
+					    comps [@"Touch"] = a;
+					    UpdateComponent (a, ForgeDownloads.shared.session, @"Touch", @"ForgeTouch-ns21.dll", NO, nil);
+				    }
 				    NSTextCheckingResult *m = [n isKindOfClass: NSString.class] ? [re firstMatchInString: n options: 0 range: NSMakeRange (0, n.length)] : nil;
 				    if (m)
 					    [cat addObject: @{ @"line": [n substringWithRange: [m rangeAtIndex: 1]], @"asset": a }];
 			    }
 			    [cat sortUsingComparator: ^NSComparisonResult (NSDictionary *a, NSDictionary *b) { return [a [@"line"] compare: b [@"line"] options: NSNumericSearch]; }];
 			    note = cat.count ? nil : @"No engines published in the source yet.";
+			    dispatch_async (dispatch_get_main_queue (), ^{ self.compAssets = comps; });
 		    }
 		    dispatch_async (dispatch_get_main_queue (), ^{
 			    self.catalog = cat;
@@ -2032,13 +2051,13 @@ static NSMutableDictionary<NSString *, NSString *> *g_zip_versions;   // "path|m
 	return r;
 }
 
-// ---- engines / settings list. Logical sections: 0 installed, 1 download (Engines tab), 2 appearance, 3 engine
+// ---- engines / settings list. Logical sections: 0 installed, 1 download, 2 components (Engines tab), 3 appearance, 4 engine
 // source + app (Settings tab)
-- (NSInteger)sec: (NSInteger)s { return _tab == 2 ? s + 2 : s; }
-- (NSInteger)numberOfSectionsInTableView: (UITableView *)t { return _tab == 0 ? 0 : 2; }
+- (NSInteger)sec: (NSInteger)s { return _tab == 2 ? s + 3 : s; }
+- (NSInteger)numberOfSectionsInTableView: (UITableView *)t { return _tab == 0 ? 0 : (_tab == 1 ? 3 : 2); }
 - (NSString *)tableView: (UITableView *)t titleForHeaderInSection: (NSInteger)s
 {
-	return @[ @"Installed", @"Available to download", @"Appearance", @"Engine source" ] [[self sec: s]];
+	return @[ @"Installed", @"Available to download", @"Runtime components", @"Appearance", @"Engine source" ] [[self sec: s]];
 }
 static NSArray<NSString *> *OrientationNames (void) { return @[ @"Auto-rotate", @"Landscape", @"Portrait" ]; }
 static NSArray<NSString *> *CardSizeNames (void) { return @[ @"Medium", @"Small", @"Large" ]; }   // index = cardSize pref
@@ -2063,6 +2082,8 @@ Swatch (UIColor *c, CGFloat d)
 	if (s == 1)
 		return _catalogNote;
 	if (s == 2)
+		return @"Converter (ForgeConvert.dll) and Touch layer (ForgeTouch) update automatically, or tap here to force a fresh download right away.";
+	if (s == 3)
 		return @"In-game controls have their own menu: the ☰ button while playing (layout editor, presets, trackpad mode, orientation, FPS cap).";
 	NSString *build = NSBundle.mainBundle.infoDictionary [@"CFBundleShortVersionString"] ?: @"";
 	return [NSString stringWithFormat: @"Engines come from the release “engines” of %@.\n\nReForge %@ · %@", Source (), build,
@@ -2092,6 +2113,8 @@ Swatch (UIColor *c, CGFloat d)
 	if (s == 1)
 		return [self downloadRows].count;
 	if (s == 2)
+		return 3;   // components: converter, touch layer, redownload all
+	if (s == 3)
 		return 5;   // appearance: theme, orientation, cards, sort, maxTex
 	return 6;   // source: source, github token, openrouter key, ai model, zip, close
 }
@@ -2207,6 +2230,24 @@ static NSString *EngineLabel (NSString *ident)
 		return c;
 	}
 	if (s == 2) {
+		static NSString *const names [] = { @"Convert", @"Touch" };
+		static NSString *const titles [] = { @"Converter (ForgeConvert)", @"Touch layer (ForgeTouch)", @"Redownload all components" };
+		static NSString *const icons [] = { @"wrench.and.screwdriver.fill", @"hand.tap.fill", @"arrow.clockwise.circle.fill" };
+		UITableViewCell *c = [self cellWithIcon: icons [ip.row] tint: Accent ()];
+		c.textLabel.text = titles [ip.row];
+		if (ip.row < 2) {
+			NSString *comp = names [ip.row];
+			NSString *st = _compStatus [comp];
+			NSString *stamp = [NSString stringWithContentsOfFile: [[ForgeDir () stringByAppendingPathComponent: comp] stringByAppendingPathComponent: @"stamp.txt"] encoding: NSUTF8StringEncoding error: nil];
+			c.detailTextLabel.text = st ?: (stamp.length ? [@"Installed: " stringByAppendingString: stamp] : @"Not downloaded yet");
+			c.accessoryView = Chip (st && [st isEqualToString: @"Downloading…"] ? @"WAIT" : @"GET", Accent ());
+		} else {
+			c.detailTextLabel.text = @"Refresh engine list and force-redownload Converter + Touch layer";
+			c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+		}
+		return c;
+	}
+	if (s == 3) {
 		NSArray *rows = @[
 			@[ @"paintpalette.fill", @"Theme", [NSString stringWithUTF8String: T ().name] ],
 			@[ @"rectangle.landscape.rotate", @"Orientation", OrientationNames () [MIN (2, MAX (0, Pref (@"orientation")))] ],
@@ -2247,6 +2288,26 @@ static NSString *EngineLabel (NSString *ident)
 	else
 		c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 	return c;
+}
+
+- (void)redownloadComponent: (NSString *)comp mustHave: (NSString *)mustHave
+{
+	NSDictionary *asset = _compAssets [comp];
+	if (!asset) {
+		[self refreshCatalog];
+		return;
+	}
+	if (!_compStatus)
+		_compStatus = [NSMutableDictionary new];
+	_compStatus [comp] = @"Downloading…";
+	[_table reloadData];
+	__weak ForgeHome *weakSelf = self;
+	UpdateComponent (asset, ForgeDownloads.shared.session, comp, mustHave, YES, ^(NSString *err) {
+		ForgeHome *strongSelf = weakSelf;
+		if (!strongSelf) return;
+		strongSelf.compStatus [comp] = err ? [@"Failed: " stringByAppendingString: err] : @"Updated just now";
+		[strongSelf.table reloadData];
+	});
 }
 
 - (void)tableView: (UITableView *)t didSelectRowAtIndexPath: (NSIndexPath *)ip
@@ -2300,6 +2361,16 @@ static NSString *EngineLabel (NSString *ident)
 		return;
 	}
 	if (s == 2) {
+		if (ip.row == 0) [self redownloadComponent: @"Convert" mustHave: @"ForgeConvert.dll"];
+		else if (ip.row == 1) [self redownloadComponent: @"Touch" mustHave: @"ForgeTouch-ns21.dll"];
+		else {
+			[self refreshCatalog];
+			[self redownloadComponent: @"Convert" mustHave: @"ForgeConvert.dll"];
+			[self redownloadComponent: @"Touch" mustHave: @"ForgeTouch-ns21.dll"];
+		}
+		return;
+	}
+	if (s == 3) {
 		[self appearanceRow: ip.row from: src];
 		return;
 	}
