@@ -782,6 +782,7 @@ namespace ForgeTouch
         // ---- drawing --------------------------------------------------------------------------------
         void OnGUI()
         {
+            LogSceneDiag();
             EnsureStyles();
             float s = Ui;
             GUI.depth = -1000;

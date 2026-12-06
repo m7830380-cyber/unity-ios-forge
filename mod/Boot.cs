@@ -33,7 +33,7 @@ namespace ForgeTouch
             UnityEngine.Object.DontDestroyOnLoad(go);
             go.hideFlags = HideFlags.HideAndDontSave;
             go.AddComponent<TouchLayer>();
-            Debug.Log($"[Forge] touch layer up: Unity {Application.unityVersion}, {Screen.width}x{Screen.height}, layout {Layout.UserPath}, cwd {Environment.CurrentDirectory}");
+            Debug.Log($"[Forge] touch layer up [v2]: Unity {Application.unityVersion}, {Screen.width}x{Screen.height}, layout {Layout.UserPath}, cwd {Environment.CurrentDirectory}");
         }
 
         // Documents/forge.log (previous run: forge-prev.log), visible in the Files app.
