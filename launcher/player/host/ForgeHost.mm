@@ -9,6 +9,7 @@
 
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
+#import <objc/runtime.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/ldsyms.h>
@@ -2877,6 +2878,32 @@ static NSString *EngineLabel (NSString *ident)
 	[self launch: g engine: e from: vc];
 }
 
+static UIInterfaceOrientationMask g_godot_mask = UIInterfaceOrientationMaskLandscape;
+
+static void
+ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask mask)
+{
+	g_godot_mask = mask;
+	UIViewController *rvc = [del respondsToSelector: @selector(window)] ? del.window.rootViewController : nil;
+	Class cls = rvc ? [rvc class] : (NSClassFromString (@"GDTViewController") ?: NSClassFromString (@"ViewController"));
+	if (cls) {
+		Method m = class_getInstanceMethod (cls, @selector(supportedInterfaceOrientations));
+		IMP imp = imp_implementationWithBlock (^UIInterfaceOrientationMask(id _self) { return g_godot_mask; });
+		if (m) method_setImplementation (m, imp);
+		else class_addMethod (cls, @selector(supportedInterfaceOrientations), imp, "Q@:");
+	}
+	if (rvc) {
+		if (@available (iOS 16.0, *)) {
+			[rvc setNeedsUpdateOfSupportedInterfaceOrientations];
+			UIWindowScene *scene = rvc.view.window.windowScene;
+			if (scene)
+				[scene requestGeometryUpdateWithPreferences: [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations: mask]
+				                               errorHandler: ^(NSError *e) {}];
+		}
+		[UIViewController attemptRotationToDeviceOrientation];
+	}
+}
+
 - (void)launch: (NSDictionary *)g engine: (ForgeEngine *)e from: (ForgeLauncherVC *)vc
 {
 	if (g_unity_running)
@@ -2909,6 +2936,11 @@ static NSString *EngineLabel (NSString *ident)
 		g_unity_running = YES;
 		g_force_mask = 0;
 		g_godot_delegate = g_godot_run (5, (char **) gargv_buf, _launchOptions);
+		NSString *go = GameOrientation (gameDir);
+		UIInterfaceOrientationMask gmask = [go isEqualToString: @"portrait"] ? UIInterfaceOrientationMaskPortrait
+		                                 : [go isEqualToString: @"auto"]     ? UIInterfaceOrientationMaskAllButUpsideDown
+		                                                                    : UIInterfaceOrientationMaskLandscape;
+		ForceGodotOrientation (g_godot_delegate, gmask);
 		_window.hidden = YES;
 		_window.rootViewController = nil;
 		_vc = nil;
