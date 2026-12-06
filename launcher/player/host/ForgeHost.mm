@@ -719,6 +719,12 @@ LoadEngine (ForgeEngine *e)
 	setenv ("FORGE_ENGINE_ROOT", e.root.fileSystemRepresentation, 1);
 	// the importer can be updated on its own (forge-convert.zip): engines prefer it over their built-in copy
 	setenv ("FORGE_CONVERT_DIR", [ForgeDir () stringByAppendingPathComponent: @"Convert"].fileSystemRepresentation, 1);
+	static dispatch_once_t l2dOnce;
+	dispatch_once (&l2dOnce, ^{
+		NSString *l2d = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent: @"Live2DCubismCore.framework/Live2DCubismCore"];
+		if ([NSFileManager.defaultManager fileExistsAtPath: l2d])
+			dlopen (l2d.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+	});
 	void *h = dlopen (e.binary.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
 	if (!h) {
 		const char *err = dlerror ();

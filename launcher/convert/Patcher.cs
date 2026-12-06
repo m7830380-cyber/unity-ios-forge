@@ -182,6 +182,13 @@ namespace Forge.Convert
                     if (lib == "__Internal" || lib.StartsWith("libc", StringComparison.Ordinal) || lib.StartsWith("/usr/lib", StringComparison.Ordinal) ||
                         lib.StartsWith("/System/", StringComparison.Ordinal) || lib == "libSystem" || lib == "MonoPosixHelper" || lib == "System.Native")
                         continue;
+                    if (lib.Equals("Live2DCubismCore", StringComparison.OrdinalIgnoreCase) || lib.Equals("Live2DCubismCore.dll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var internalRef = mod.ModuleReferences.FirstOrDefault(r => r.Name == "__Internal");
+                        if (internalRef == null) { internalRef = new ModuleReference("__Internal"); mod.ModuleReferences.Add(internalRef); }
+                        m.PInvokeInfo = new PInvokeInfo(m.PInvokeInfo.Attributes, m.PInvokeInfo.EntryPoint, internalRef);
+                        continue;
+                    }
                     string ep = string.IsNullOrEmpty(m.PInvokeInfo.EntryPoint) ? m.Name : m.PInvokeInfo.EntryPoint;
                     m.PInvokeInfo = null;     // Cecil's setter turns IsPInvokeImpl back on,
                     m.IsPInvokeImpl = false;  // so clear the flag afterwards

@@ -260,6 +260,16 @@ jobs:
           sed "s/FORGE_BUNDLE_ID/com.forge.launcher/" "$GITHUB_WORKSPACE/shell/ent.plist" > ent.plist
           # downloaded engines are loaded from Documents
           /usr/libexec/PlistBuddy -c "Add :com.apple.private.skip-library-validation bool true" ent.plist
+          # Bundle Live2DCubismCore.framework in the launcher app so Unity games using Live2D work across all engines
+          curl -fsSL "https://cubism.live2d.com/sdk-native/bin/CubismSdkForNative-5-r.1.zip" -o l2d.zip
+          unzip -qjo l2d.zip "CubismSdkForNative-5-r.1/Core/lib/ios/Release-iphoneos/libLive2DCubismCore.a" -d l2d
+          FW="$APP/Frameworks/Live2DCubismCore.framework"
+          mkdir -p "$FW"
+          xcrun --sdk iphoneos clang -shared -arch arm64 -miphoneos-version-min=13.0 \
+            -install_name "@rpath/Live2DCubismCore.framework/Live2DCubismCore" \
+            -Wl,-force_load,l2d/libLive2DCubismCore.a -lc++ -o "$FW/Live2DCubismCore"
+          printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Live2DCubismCore</string><key>CFBundleIdentifier</key><string>com.live2d.cubismcore</string><key>CFBundlePackageType</key><string>FMWK</string><key>CFBundleVersion</key><string>5.1</string></dict></plist>\n' > "$FW/Info.plist"
+          rm -rf l2d l2d.zip
           for fw in "$APP"/Frameworks/*.framework; do [ -d "$fw" ] && ldid -S "$fw/$(basename "$fw" .framework)"; done
           ldid -Sent.plist "$APP/$EXE"
           echo "MonoRuntime: $(ls "$APP/MonoRuntime/Managed" | wc -l) assemblies; Forge: $(ls "$APP/MonoRuntime/Forge" | tr '\n' ' ')"
