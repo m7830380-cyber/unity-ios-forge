@@ -2748,20 +2748,22 @@ static NSString *EngineLabel (NSString *ident)
 			NSData *jd = [NSJSONSerialization dataWithJSONObject: layout options: NSJSONWritingPrettyPrinted error: nil];
 			BOOL ok = jd && [jd writeToFile: layoutPath atomically: YES];
 			NSArray *ctrls = [layout [@"controls"] isKindOfClass: NSArray.class] ? layout [@"controls"] : @[];
-			[wait dismissViewControllerAnimated: YES completion: ^{
-				if (!ok) {
-					Alert (self, @"Save failed", @"Could not write forge-layout.json.");
-					return;
-				}
-				NSMutableArray *labels = [NSMutableArray new];
-				for (NSDictionary *c in ctrls) {
-					NSString *lb = [c [@"label"] isKindOfClass: NSString.class] && [c [@"label"] length] ? c [@"label"] : c [@"type"];
-					if (lb) [labels addObject: lb];
-				}
-				NSString *msg = [NSString stringWithFormat: @"%@\n\nCreated %lu controls (%@).\nOpen the in-game ☰ menu to tweak.",
-				                 note, (unsigned long) ctrls.count, [labels componentsJoinedByString: @", "]];
-				Alert (self, @"Controls ready", msg);
-			}];
+			dispatch_async (dispatch_get_main_queue (), ^{
+				[wait dismissViewControllerAnimated: YES completion: ^{
+					if (!ok) {
+						Alert (self, @"Save failed", @"Could not write forge-layout.json.");
+						return;
+					}
+					NSMutableArray *labels = [NSMutableArray new];
+					for (NSDictionary *c in ctrls) {
+						NSString *lb = [c [@"label"] isKindOfClass: NSString.class] && [c [@"label"] length] ? c [@"label"] : c [@"type"];
+						if (lb) [labels addObject: lb];
+					}
+					NSString *msg = [NSString stringWithFormat: @"%@\n\nCreated %lu controls (%@).\nOpen the in-game ☰ menu to tweak.",
+					                 note, (unsigned long) ctrls.count, [labels componentsJoinedByString: @", "]];
+					Alert (self, @"Controls ready", msg);
+				}];
+			});
 		});
 	};
 
