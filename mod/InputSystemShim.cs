@@ -58,11 +58,15 @@ namespace ForgeTouch
 
                 foreach (var m in isysType.GetMethods(BindingFlags.Public | BindingFlags.Static))
                 {
-                    if (m.Name == "QueueStateEvent" && m.IsGenericMethodDefinition && m.GetParameters().Length == 2)
+                    if (m.Name == "QueueStateEvent" && m.IsGenericMethodDefinition)
                     {
-                        qseKb = m.MakeGenericMethod(kbStateType);
-                        qseMs = m.MakeGenericMethod(msStateType);
-                        break;
+                        var ps = m.GetParameters();
+                        if (ps.Length >= 2 && ps[0].ParameterType == devType && ps[1].ParameterType.IsGenericParameter)
+                        {
+                            qseKb = m.MakeGenericMethod(kbStateType);
+                            qseMs = m.MakeGenericMethod(msStateType);
+                            break;
+                        }
                     }
                 }
                 kbStateCtor = kbStateType.GetConstructor(new[] { keyType.MakeArrayType() });
@@ -71,7 +75,10 @@ namespace ForgeTouch
                 msScroll = msStateType.GetField("scroll");
                 msButtons = msStateType.GetField("buttons");
                 if (qseKb == null || qseMs == null || kbStateCtor == null || msPos == null || msDelta == null || msScroll == null || msButtons == null)
+                {
+                    Debug.LogWarning($"[Forge] InputSystemShim missing: qse={qseKb != null} ctor={kbStateCtor != null} pos={msPos != null}");
                     return;
+                }
 
                 if (tsType != null)
                 {
@@ -141,7 +148,7 @@ namespace ForgeTouch
                 var arr = Array.CreateInstance(keyType, down.Count);
                 for (int i = 0; i < down.Count; i++) arr.SetValue(down[i], i);
                 var kbs = kbStateCtor.Invoke(new object[] { arr });
-                qseKb.Invoke(null, new[] { kb, kbs });
+                qseKb.Invoke(null, qseKb.GetParameters().Length == 3 ? new object[] { kb, kbs, -1.0 } : new[] { kb, kbs });
 
                 var p = VInput.VMousePosition;
                 object ms = Activator.CreateInstance(msStateType);
@@ -153,7 +160,7 @@ namespace ForgeTouch
                 if (VInput.VirtualMouseDown(1)) btns |= 2;
                 if (VInput.VirtualMouseDown(2)) btns |= 4;
                 msButtons.SetValue(ms, btns);
-                qseMs.Invoke(null, new[] { mouse, ms });
+                qseMs.Invoke(null, qseMs.GetParameters().Length == 3 ? new object[] { mouse, ms, -1.0 } : new[] { mouse, ms });
             }
             catch (Exception) { }
         }
