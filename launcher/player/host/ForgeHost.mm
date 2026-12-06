@@ -11,8 +11,11 @@
 #import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/ldsyms.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -605,6 +608,108 @@ static BOOL g_unity_running;
 static void host_log_sink (const char *line) { forge_import_log ("%s", line); }
 static void progress_cb (const char *msg, float frac);
 
+// Unity 2021.3 iOS builds can collide HLSLcc's Shader::~Shader() with Unity::Shader::~Shader()
+// (both mangle to __ZN6ShaderD2Ev as weak symbols, so ld64 picks HLSLcc's destructor).
+// When Unity::Shader is destroyed during Resources.UnloadUnusedAssets(), it runs HLSLcc's
+// destructor on a Unity::Shader object and aborts in operator delete(). Detect that collision
+// and point Unity::Shader's vtable dtor slots at NamedObject::~NamedObject().
+static void
+PatchBrokenShaderDtor (const void *symInEngine)
+{
+	if (!symInEngine)
+		return;
+	Dl_info info = {};
+	if (!dladdr (symInEngine, &info) || !info.dli_fbase)
+		return;
+	const struct mach_header_64 *mh = (const struct mach_header_64 *) info.dli_fbase;
+	if (mh->magic != MH_MAGIC_64)
+		return;
+
+	uint64_t textVm = 0, linkeditVm = 0, linkeditOff = 0, dataConstVm = 0, dataConstSize = 0;
+	bool hasText = false, hasLinkedit = false, hasDataConst = false;
+	const struct symtab_command *symtab = NULL;
+
+	const uint8_t *cmdPtr = (const uint8_t *) (mh + 1);
+	for (uint32_t i = 0; i < mh->ncmds; i++) {
+		const struct load_command *lc = (const struct load_command *) cmdPtr;
+		if (lc->cmd == LC_SEGMENT_64) {
+			const struct segment_command_64 *seg = (const struct segment_command_64 *) lc;
+			if (strcmp (seg->segname, SEG_TEXT) == 0) {
+				textVm = seg->vmaddr;
+				hasText = true;
+			} else if (strcmp (seg->segname, SEG_LINKEDIT) == 0) {
+				linkeditVm = seg->vmaddr;
+				linkeditOff = seg->fileoff;
+				hasLinkedit = true;
+			} else if (strcmp (seg->segname, "__DATA_CONST") == 0) {
+				dataConstVm = seg->vmaddr;
+				dataConstSize = seg->vmsize;
+				hasDataConst = true;
+			}
+		} else if (lc->cmd == LC_SYMTAB) {
+			symtab = (const struct symtab_command *) lc;
+		}
+		cmdPtr += lc->cmdsize;
+	}
+	if (!hasText || !hasLinkedit || !hasDataConst || !symtab || !symtab->nsyms)
+		return;
+
+	uintptr_t slide = (uintptr_t) mh - (uintptr_t) textVm;
+	uintptr_t linkeditBase = slide + (uintptr_t) linkeditVm - (uintptr_t) linkeditOff;
+	const struct nlist_64 *syms = (const struct nlist_64 *) (linkeditBase + symtab->symoff);
+	const char *strs = (const char *) (linkeditBase + symtab->stroff);
+
+	uint64_t shaderD0 = 0, shaderD1 = 0, shaderD2 = 0, namedD0 = 0, namedD1 = 0;
+	for (uint32_t i = 0; i < symtab->nsyms; i++) {
+		if (!syms[i].n_value)
+			continue;
+		const char *name = strs + syms[i].n_un.n_strx;
+		if (strcmp (name, "__ZN6ShaderD0Ev") == 0)
+			shaderD0 = syms[i].n_value;
+		else if (strcmp (name, "__ZN6ShaderD1Ev") == 0)
+			shaderD1 = syms[i].n_value;
+		else if (strcmp (name, "__ZN6ShaderD2Ev") == 0)
+			shaderD2 = syms[i].n_value;
+		else if (strcmp (name, "__ZN11NamedObjectD0Ev") == 0)
+			namedD0 = syms[i].n_value;
+		else if (strcmp (name, "__ZN11NamedObjectD1Ev") == 0)
+			namedD1 = syms[i].n_value;
+	}
+	if (!shaderD0 || !shaderD1 || !shaderD2 || !namedD0 || !namedD1)
+		return;
+
+	uint32_t ins = *(const uint32_t *) (slide + (uintptr_t) shaderD1);
+	if ((ins & 0xfc000000u) != 0x14000000u)
+		return;
+	int32_t imm26 = (int32_t) (ins << 6) >> 6;
+	uint64_t target = (uint64_t) ((int64_t) shaderD1 + (int64_t) imm26 * 4);
+	if (target != shaderD2 || llabs ((int64_t) shaderD1 - (int64_t) shaderD2) <= 0x400000)
+		return;
+
+	uint64_t want0 = (uint64_t) (slide + (uintptr_t) shaderD1);
+	uint64_t want1 = (uint64_t) (slide + (uintptr_t) shaderD0);
+	uint64_t *dc = (uint64_t *) (slide + (uintptr_t) dataConstVm);
+	size_t nwords = (size_t) (dataConstSize / sizeof (uint64_t));
+	for (size_t i = 0; i + 1 < nwords; i++) {
+		if (dc[i] == want0 && dc[i + 1] == want1) {
+			vm_address_t pageStart = trunc_page ((vm_address_t) &dc[i]);
+			vm_size_t pageLen = round_page ((vm_address_t) &dc[i + 2]) - pageStart;
+			kern_return_t kr = vm_protect (mach_task_self (), pageStart, pageLen, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+			if (kr != KERN_SUCCESS)
+				kr = vm_protect (mach_task_self (), pageStart, pageLen, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+			if (kr != KERN_SUCCESS) {
+				forge_import_log ("Shader::~Shader patch: vm_protect failed (%d)", (int) kr);
+				return;
+			}
+			dc[i] = (uint64_t) (slide + (uintptr_t) namedD1);
+			dc[i + 1] = (uint64_t) (slide + (uintptr_t) namedD0);
+			vm_protect (mach_task_self (), pageStart, pageLen, FALSE, VM_PROT_READ);
+			forge_import_log ("patched Shader::~Shader ODR collision (%#llx -> NamedObject)", (unsigned long long) shaderD2);
+			return;
+		}
+	}
+}
+
 // nil on success, else what went wrong (shown to the user)
 static NSString *
 LoadEngine (ForgeEngine *e)
@@ -631,6 +736,8 @@ LoadEngine (ForgeEngine *e)
 	g_boot = (boot_fn) dlsym (h, "forge_mono_boot");
 	g_convert = (convert_fn) dlsym (h, "forge_convert_run");
 	g_godot_run = (godot_run_fn) dlsym (h, "forge_godot_run");
+	if (g_boot)
+		PatchBrokenShaderDtor ((const void *) g_boot);
 	if (progress_set_fn p = (progress_set_fn) dlsym (h, "forge_set_progress_cb"))
 		p (progress_cb);
 	if (sink_set_fn s = (sink_set_fn) dlsym (h, "forge_set_log_sink"))
