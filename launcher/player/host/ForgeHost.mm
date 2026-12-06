@@ -2301,9 +2301,9 @@ static NSString *EngineLabel (NSString *ident)
 		_compStatus = [NSMutableDictionary new];
 	_compStatus [comp] = @"Downloading…";
 	[_table reloadData];
-	__weak ForgeHome *weakSelf = self;
+	__weak ForgeLauncherVC *weakSelf = self;
 	UpdateComponent (asset, ForgeDownloads.shared.session, comp, mustHave, YES, ^(NSString *err) {
-		ForgeHome *strongSelf = weakSelf;
+		ForgeLauncherVC *strongSelf = weakSelf;
 		if (!strongSelf) return;
 		strongSelf.compStatus [comp] = err ? [@"Failed: " stringByAppendingString: err] : @"Updated just now";
 		[strongSelf.table reloadData];
