@@ -76,7 +76,49 @@ namespace ForgeTouch
             VInput.Virtual = true;
             VInput.VMousePosition = new Vector3(Screen.width / 2f, Screen.height / 2f, 0);
             ApplyOrientation();
+            FixUrpMetal();
             lastW = Screen.width; lastH = Screen.height;
+        }
+
+        static void FixUrpMetal()
+        {
+            try
+            {
+                var rp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+                if (rp == null) rp = QualitySettings.renderPipeline;
+                if (rp == null) return;
+                var f = rp.GetType().GetField("m_RendererDataList", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                var arr = f?.GetValue(rp) as Array;
+                if (arr == null) return;
+                int changed = 0;
+                foreach (var rd in arr)
+                {
+                    if (rd == null) continue;
+                    var prop = rd.GetType().GetProperty("intermediateTextureMode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    if (prop != null && prop.CanWrite)
+                    {
+                        int cur = Convert.ToInt32(prop.GetValue(rd, null));
+                        if (cur == 0)
+                        {
+                            prop.SetValue(rd, Enum.ToObject(prop.PropertyType, 1), null);
+                            rd.GetType().GetMethod("SetDirty", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(rd, null);
+                            changed++;
+                        }
+                    }
+                    else
+                    {
+                        var mf = rd.GetType().GetField("m_IntermediateTextureMode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                        if (mf != null && Convert.ToInt32(mf.GetValue(rd)) == 0)
+                        {
+                            mf.SetValue(rd, Enum.ToObject(mf.FieldType, 1));
+                            rd.GetType().GetMethod("SetDirty", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(rd, null);
+                            changed++;
+                        }
+                    }
+                }
+                Debug.Log($"[Forge] URP intermediateTextureMode -> Always ({changed}/{arr.Length})");
+            }
+            catch (Exception e) { Debug.LogWarning("[Forge] FixUrpMetal: " + e.Message); }
         }
 
         bool PlayMode => IosCursor.LockState != CursorLockMode.None || !IosCursor.Visible;
