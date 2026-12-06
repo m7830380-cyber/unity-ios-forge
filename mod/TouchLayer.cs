@@ -51,7 +51,7 @@ namespace ForgeTouch
         bool twoFinger;
         float twoStartTime, twoPrevDist, twoMoved;
         Vector2 twoPrevCenter;
-        bool guiToggledMenu, touchDiagLogged;
+        bool guiToggledMenu, touchDiagLogged, hasLegacyTouch;
         string lastDiagScene;
         readonly Dictionary<int, Finger> fingers = new Dictionary<int, Finger>();
         readonly HashSet<string> toggled = new HashSet<string>();
@@ -77,6 +77,7 @@ namespace ForgeTouch
             VInput.VMousePosition = new Vector3(Screen.width / 2f, Screen.height / 2f, 0);
             ApplyOrientation();
             FixUrpMetal();
+            InputSystemShim.Init();
             lastW = Screen.width; lastH = Screen.height;
         }
 
@@ -385,6 +386,7 @@ namespace ForgeTouch
             int legacy = Input.touchCount;
             if (legacy > 0)
             {
+                hasLegacyTouch = true;
                 for (int i = 0; i < legacy; i++)
                 {
                     var t = Input.GetTouch(i);
@@ -441,6 +443,7 @@ namespace ForgeTouch
         void Update()
         {
             Input.simulateMouseWithTouches = true;
+            InputSystemShim.SyncTouchscreen(PlayMode && hasLegacyTouch);
             LogSceneDiag();
             if (Screen.width != lastW || Screen.height != lastH)
             {
