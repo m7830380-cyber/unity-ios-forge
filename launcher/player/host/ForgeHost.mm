@@ -923,15 +923,19 @@ SanitizeLayoutDict (NSDictionary *raw, NSDictionary *fallback)
 			continue;
 		NSMutableDictionary *d = [c mutableCopy];
 		d [@"type"] = type;
-		double x = [c [@"x"] doubleValue], y = [c [@"y"] doubleValue], sz = c [@"size"] ? [c [@"size"] doubleValue] : 0.13;
+		double x = [c [@"x"] respondsToSelector: @selector(doubleValue)] ? [c [@"x"] doubleValue] : 0.5;
+		double y = [c [@"y"] respondsToSelector: @selector(doubleValue)] ? [c [@"y"] doubleValue] : 0.5;
+		double sz = [c [@"size"] respondsToSelector: @selector(doubleValue)] ? [c [@"size"] doubleValue] : 0.13;
 		d [@"x"] = @(MIN (0.95, MAX (0.05, x)));
 		d [@"y"] = @(MIN (0.95, MAX (0.05, y)));
 		d [@"size"] = @(MIN (0.35, MAX (0.08, sz)));
 		if ([type isEqualToString: @"look"]) {
 			d [@"x"] = @(MIN (0.9, MAX (0.0, x)));
 			d [@"y"] = @(MIN (0.9, MAX (0.0, y)));
-			d [@"w"] = @(MIN (1.0, MAX (0.15, c [@"w"] ? [c [@"w"] doubleValue] : 0.5)));
-			d [@"h"] = @(MIN (1.0, MAX (0.15, c [@"h"] ? [c [@"h"] doubleValue] : 1.0)));
+			double w = [c [@"w"] respondsToSelector: @selector(doubleValue)] ? [c [@"w"] doubleValue] : 0.5;
+			double h = [c [@"h"] respondsToSelector: @selector(doubleValue)] ? [c [@"h"] doubleValue] : 1.0;
+			d [@"w"] = @(MIN (1.0, MAX (0.15, w)));
+			d [@"h"] = @(MIN (1.0, MAX (0.15, h)));
 		}
 		if ([d [@"label"] isKindOfClass: NSString.class] && [d [@"label"] length] > 8)
 			d [@"label"] = [d [@"label"] substringToIndex: 8];
@@ -985,9 +989,13 @@ GenerateLayoutWithAI (NSString *gameName, NSDictionary *inputs, void (^done) (NS
 		NSDictionary *parsed = nil;
 		NSString *note = nil;
 		if (!err && data) {
-			NSDictionary *top = [NSJSONSerialization JSONObjectWithData: data options: 0 error: nil];
-			NSString *content = [top [@"choices"] firstObject] [@"message"] [@"content"];
-			if ([content isKindOfClass: NSString.class]) {
+			id topObj = [NSJSONSerialization JSONObjectWithData: data options: 0 error: nil];
+			NSDictionary *top = [topObj isKindOfClass: NSDictionary.class] ? topObj : nil;
+			NSArray *choices = [top [@"choices"] isKindOfClass: NSArray.class] ? top [@"choices"] : nil;
+			id firstChoice = choices.firstObject;
+			NSDictionary *msg = ([firstChoice isKindOfClass: NSDictionary.class] && [firstChoice [@"message"] isKindOfClass: NSDictionary.class]) ? firstChoice [@"message"] : nil;
+			NSString *content = [msg [@"content"] isKindOfClass: NSString.class] ? msg [@"content"] : nil;
+			if (content) {
 				NSString *s = [content stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
 				if ([s hasPrefix: @"```"]) {
 					NSRange nl = [s rangeOfString: @"\n"];
@@ -996,11 +1004,14 @@ GenerateLayoutWithAI (NSString *gameName, NSDictionary *inputs, void (^done) (NS
 					s = [s stringByTrimmingCharactersInSet: NSCharacterSet.whitespaceAndNewlineCharacterSet];
 				}
 				NSData *jd = [s dataUsingEncoding: NSUTF8StringEncoding];
-				NSDictionary *cand = jd ? [NSJSONSerialization JSONObjectWithData: jd options: 0 error: nil] : nil;
+				id cand = jd ? [NSJSONSerialization JSONObjectWithData: jd options: 0 error: nil] : nil;
 				parsed = SanitizeLayoutDict (cand, fallback);
 			}
-			if (!parsed && [top [@"error"] [@"message"] isKindOfClass: NSString.class])
-				note = [NSString stringWithFormat: @"OpenRouter error (%@); used local fallback.", top [@"error"] [@"message"]];
+			id errObj = top [@"error"];
+			if (!parsed && [errObj isKindOfClass: NSDictionary.class] && [errObj [@"message"] isKindOfClass: NSString.class])
+				note = [NSString stringWithFormat: @"OpenRouter error (%@); used local fallback.", errObj [@"message"]];
+			else if (!parsed && [errObj isKindOfClass: NSString.class])
+				note = [NSString stringWithFormat: @"OpenRouter error (%@); used local fallback.", errObj];
 		} else if (err) {
 			note = [NSString stringWithFormat: @"Network error (%@); used local fallback.", err.localizedDescription];
 		}
