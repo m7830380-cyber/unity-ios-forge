@@ -51,6 +51,8 @@ namespace ForgeTouch
         bool twoFinger;
         float twoStartTime, twoPrevDist, twoMoved;
         Vector2 twoPrevCenter;
+        bool guiToggledMenu, touchDiagLogged;
+        string lastDiagScene;
         readonly Dictionary<int, Finger> fingers = new Dictionary<int, Finger>();
         readonly HashSet<string> toggled = new HashSet<string>();
         readonly Dictionary<int, Vector2> stickVec = new Dictionary<int, Vector2>();
@@ -280,8 +282,95 @@ namespace ForgeTouch
             wasPillarboxed = box169;
         }
 
+        struct TouchSample { public int fingerId; public TouchPhase phase; public Vector2 position; }
+        readonly List<TouchSample> touchBuf = new List<TouchSample>();
+        static bool isysInit;
+        static System.Reflection.PropertyInfo isysCurrentProp, isysTouchesProp, isysTouchIdProp, isysTouchPhaseProp, isysTouchPosProp;
+        static System.Reflection.MethodInfo isysReadVec2Method;
+
+        static void InitIsys()
+        {
+            if (isysInit) return;
+            isysInit = true;
+            try
+            {
+                var tsType = Type.GetType("UnityEngine.InputSystem.Touchscreen, Unity.InputSystem");
+                if (tsType == null) return;
+                isysCurrentProp = tsType.GetProperty("current", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                isysTouchesProp = tsType.GetProperty("touches", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                var tcType = Type.GetType("UnityEngine.InputSystem.Controls.TouchControl, Unity.InputSystem");
+                if (tcType == null) return;
+                isysTouchIdProp = tcType.GetProperty("touchId");
+                isysTouchPhaseProp = tcType.GetProperty("phase");
+                isysTouchPosProp = tcType.GetProperty("position");
+                var v2Type = isysTouchPosProp?.PropertyType;
+                isysReadVec2Method = v2Type?.GetMethod("ReadValue", Type.EmptyTypes);
+            }
+            catch (Exception) { }
+        }
+
+        void CollectTouches()
+        {
+            touchBuf.Clear();
+            int legacy = Input.touchCount;
+            if (legacy > 0)
+            {
+                for (int i = 0; i < legacy; i++)
+                {
+                    var t = Input.GetTouch(i);
+                    touchBuf.Add(new TouchSample { fingerId = t.fingerId, phase = t.phase, position = t.position });
+                }
+                if (!touchDiagLogged) { touchDiagLogged = true; Debug.Log($"[Forge] touch diag: legacy={legacy} sim={Input.simulateMouseWithTouches} lock={IosCursor.LockState}"); }
+                return;
+            }
+            InitIsys();
+            if (isysCurrentProp == null || isysTouchesProp == null) return;
+            try
+            {
+                var ts = isysCurrentProp.GetValue(null, null);
+                if (ts == null) return;
+                var arr = isysTouchesProp.GetValue(ts, null) as System.Collections.IEnumerable;
+                if (arr == null) return;
+                foreach (var tc in arr)
+                {
+                    if (tc == null) continue;
+                    var phObj = isysTouchPhaseProp?.GetValue(tc, null);
+                    var phVal = phObj?.GetType().GetMethod("ReadValue", Type.EmptyTypes)?.Invoke(phObj, null);
+                    if (phVal == null) continue;
+                    int phInt = Convert.ToInt32(phVal);
+                    // InputSystem.TouchPhase: 0=None, 1=Began, 2=Moved, 3=Ended, 4=Canceled, 5=Stationary
+                    if (phInt == 0) continue;
+                    TouchPhase ph = phInt == 1 ? TouchPhase.Began : phInt == 2 ? TouchPhase.Moved : phInt == 3 ? TouchPhase.Ended : phInt == 4 ? TouchPhase.Canceled : TouchPhase.Stationary;
+                    var idObj = isysTouchIdProp?.GetValue(tc, null);
+                    int fid = Convert.ToInt32(idObj?.GetType().GetMethod("ReadValue", Type.EmptyTypes)?.Invoke(idObj, null) ?? 0);
+                    var posObj = isysTouchPosProp?.GetValue(tc, null);
+                    var pos = isysReadVec2Method != null && posObj != null ? (Vector2)isysReadVec2Method.Invoke(posObj, null) : Vector2.zero;
+                    touchBuf.Add(new TouchSample { fingerId = fid, phase = ph, position = pos });
+                }
+                if (touchBuf.Count > 0 && !touchDiagLogged) { touchDiagLogged = true; Debug.Log($"[Forge] touch diag: legacy=0 isys={touchBuf.Count} sim={Input.simulateMouseWithTouches} lock={IosCursor.LockState}"); }
+            }
+            catch (Exception) { }
+        }
+
+        void LogSceneDiag()
+        {
+            string sname = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            if (sname == lastDiagScene) return;
+            lastDiagScene = sname;
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"[Forge] scene '{sname}': cams={Camera.allCamerasCount}");
+            foreach (var c in Camera.allCameras)
+            {
+                if (c == null) continue;
+                sb.Append($" | {c.name}(d={c.depth},r={c.rect},rt={(c.targetTexture != null ? c.targetTexture.name : "null")},clr={c.clearFlags},hdr={c.allowHDR})");
+            }
+            Debug.Log(sb.ToString());
+        }
+
         void Update()
         {
+            Input.simulateMouseWithTouches = true;
+            LogSceneDiag();
             if (Screen.width != lastW || Screen.height != lastH)
             {
                 // rotated: control indices / positions changed under the fingers
@@ -306,12 +395,14 @@ namespace ForgeTouch
             bool uiOpen = menuOpen || editing;
             var list = Cur;
 
-            for (int i = 0; i < Input.touchCount; i++)
+            CollectTouches();
+            for (int i = 0; i < touchBuf.Count; i++)
             {
-                var t = Input.GetTouch(i);
-                var gp = GuiPos(t);
+                var t = touchBuf[i];
+                var gp = new Vector2(t.position.x, H - t.position.y);
                 if (t.phase == TouchPhase.Began)
                 {
+                    if (MenuButtonRect().Contains(gp)) guiToggledMenu = false;
                     var f = new Finger { start = gp, last = gp, origin = gp, startTime = Time.unscaledTime };
                     if (OnUi(gp))
                     {
@@ -415,6 +506,11 @@ namespace ForgeTouch
 
                 if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
                 {
+                    if (t.phase == TouchPhase.Ended && !editing && !guiToggledMenu && MenuButtonRect().Contains(gp) && MenuButtonRect().Contains(fi.start))
+                    {
+                        menuOpen = !menuOpen;
+                        quitArmedAt = -10;
+                    }
                     if (fi.control >= 0) { stickVec.Remove(fi.control); stickOrigin.Remove(fi.control); }
                     if (fi.pointer && !fi.gesture)
                     {
@@ -860,7 +956,7 @@ namespace ForgeTouch
                 return;
             }
             GUI.color = new Color(1, 1, 1, a);
-            if (GUI.Button(r, GUIContent.none, menuOpen ? sBtnOn : sBtn)) { menuOpen = !menuOpen; quitArmedAt = -10; }
+            if (GUI.Button(r, GUIContent.none, menuOpen ? sBtnOn : sBtn)) { menuOpen = !menuOpen; quitArmedAt = -10; guiToggledMenu = true; }
             GUI.color = Color.white;
             // hamburger
             float bw = r.width * 0.44f, bh = Mathf.Max(2, r.height * 0.07f);
