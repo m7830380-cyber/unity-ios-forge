@@ -157,8 +157,12 @@ namespace Forge.Convert
                         At.TrySet(bf, "allowedAutorotateToLandscapeRight", 1);
                         At.TrySet(bf, "allowedAutorotateToLandscapeLeft", 1);
                         At.TrySet(bf, "useOSAutorotation", 1);
-                        if (At.Has(bf, "activeInputHandler") && At.Num(bf["activeInputHandler"]) == 1)
-                            At.TrySet(bf, "activeInputHandler", 2);   // Both: keeps TouchLayer Input.touchCount + IMGUI working
+                        if (At.Has(bf, "activeInputHandler"))
+                        {
+                            long ih = At.Num(bf["activeInputHandler"]);
+                            if (ih == 1) { At.TrySet(bf, "activeInputHandler", 2); Native.Log($"{name}: PlayerSettings activeInputHandler 1 -> 2"); }
+                            else Native.Log($"{name}: PlayerSettings activeInputHandler={ih}");
+                        }
                         Commit(info, bf);
                         continue;
                     }
@@ -182,8 +186,12 @@ namespace Forge.Convert
                     Set("allowedAutorotateToLandscapeRight", 1);
                     Set("allowedAutorotateToLandscapeLeft", 1);
                     Set("useOSAutorotation", 1);
-                    if (At.Has(bf, "activeInputHandler") && At.Num(bf["activeInputHandler"]) == 1)
-                        Set("activeInputHandler", 2);            // Both: keeps TouchLayer Input.touchCount + IMGUI working
+                    if (At.Has(bf, "activeInputHandler"))
+                    {
+                        long ih = At.Num(bf["activeInputHandler"]);
+                        if (ih == 1) { Set("activeInputHandler", 2); Native.Log($"{name}: PlayerSettings activeInputHandler 1 -> 2"); }
+                        else Native.Log($"{name}: PlayerSettings activeInputHandler={ih}");
+                    }
                     if (!changed) continue;
                     var body = bf.WriteToByteArray();
                     if (body.Length > raw.Length) { Native.Log($"{name}: PlayerSettings kept as shipped (rewrite grew)"); continue; }
