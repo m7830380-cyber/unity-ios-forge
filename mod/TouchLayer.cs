@@ -94,11 +94,14 @@ namespace ForgeTouch
                 foreach (var rd in arr)
                 {
                     if (rd == null) continue;
+                    var uobj = rd as UnityEngine.Object;
+                    string rname = uobj != null ? uobj.name : rd.GetType().Name;
+                    int imode = -1;
                     var prop = rd.GetType().GetProperty("intermediateTextureMode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
                     if (prop != null && prop.CanWrite)
                     {
-                        int cur = Convert.ToInt32(prop.GetValue(rd, null));
-                        if (cur == 0)
+                        imode = Convert.ToInt32(prop.GetValue(rd, null));
+                        if (imode == 0)
                         {
                             prop.SetValue(rd, Enum.ToObject(prop.PropertyType, 1), null);
                             rd.GetType().GetMethod("SetDirty", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(rd, null);
@@ -108,13 +111,38 @@ namespace ForgeTouch
                     else
                     {
                         var mf = rd.GetType().GetField("m_IntermediateTextureMode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
-                        if (mf != null && Convert.ToInt32(mf.GetValue(rd)) == 0)
+                        if (mf != null)
                         {
-                            mf.SetValue(rd, Enum.ToObject(mf.FieldType, 1));
-                            rd.GetType().GetMethod("SetDirty", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(rd, null);
-                            changed++;
+                            imode = Convert.ToInt32(mf.GetValue(rd));
+                            if (imode == 0)
+                            {
+                                mf.SetValue(rd, Enum.ToObject(mf.FieldType, 1));
+                                rd.GetType().GetMethod("SetDirty", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.Invoke(rd, null);
+                                changed++;
+                            }
                         }
                     }
+                    var fprop = rd.GetType().GetProperty("rendererFeatures", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    var flist = fprop?.GetValue(rd, null) as System.Collections.IEnumerable;
+                    var fnames = new System.Text.StringBuilder();
+                    if (flist != null)
+                    {
+                        foreach (var feat in flist)
+                        {
+                            if (feat == null) continue;
+                            var fu = feat as UnityEngine.Object;
+                            string fn = fu != null ? fu.name : feat.GetType().Name;
+                            var actProp = feat.GetType().GetProperty("isActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+                            bool act = actProp != null && Convert.ToBoolean(actProp.GetValue(feat, null));
+                            if (fn.IndexOf("Pixelize", StringComparison.OrdinalIgnoreCase) >= 0 && act)
+                            {
+                                feat.GetType().GetMethod("SetActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)?.Invoke(feat, new object[] { false });
+                                fnames.Append($"{fn}(wasOn->off),");
+                            }
+                            else fnames.Append($"{fn}({(act ? "on" : "off")}),");
+                        }
+                    }
+                    Debug.Log($"[Forge] URP rd '{rname}' ({rd.GetType().Name}) imode={imode} feats=[{fnames}]");
                 }
                 Debug.Log($"[Forge] URP intermediateTextureMode -> Always ({changed}/{arr.Length})");
             }
@@ -396,15 +424,16 @@ namespace ForgeTouch
 
         void LogSceneDiag()
         {
-            string sname = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-            if (sname == lastDiagScene) return;
-            lastDiagScene = sname;
+            var cams = Camera.allCameras;
+            string key = cams.Length + ":" + (cams.Length > 0 && cams[0] != null ? cams[0].name : "none");
+            if (key == lastDiagScene) return;
+            lastDiagScene = key;
             var sb = new System.Text.StringBuilder();
-            sb.Append($"[Forge] scene '{sname}': cams={Camera.allCamerasCount}");
-            foreach (var c in Camera.allCameras)
+            sb.Append($"[Forge] cams={cams.Length}");
+            foreach (var c in cams)
             {
                 if (c == null) continue;
-                sb.Append($" | {c.name}(d={c.depth},r={c.rect},rt={(c.targetTexture != null ? c.targetTexture.name : "null")},clr={c.clearFlags},hdr={c.allowHDR})");
+                sb.Append($" | {c.name}(d={c.depth},r={c.rect},rt={(c.targetTexture != null ? c.targetTexture.name : "null")},clr={c.clearFlags},mask={c.cullingMask},hdr={c.allowHDR})");
             }
             Debug.Log(sb.ToString());
         }
