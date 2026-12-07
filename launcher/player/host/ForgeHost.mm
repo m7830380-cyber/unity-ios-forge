@@ -9,7 +9,9 @@
 
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
+#import <GameController/GameController.h>
 #import <objc/runtime.h>
+#import <os/lock.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
@@ -2965,6 +2967,1247 @@ static NSString *EngineLabel (NSString *ident)
 }
 @end
 
+// ------------------------------------------------------------------ unified overlay + hardware input
+static void ForgeApplyGodotDisplay (NSString *orientation, NSString *screenFill);
+
+static os_unfair_lock g_input_lock = OS_UNFAIR_LOCK_INIT;
+static uint8_t g_hw_keys [512];
+static uint8_t g_virt_keys [512];
+static uint16_t g_tap_frames [512];
+static float g_hw_mouse_dx = 0, g_hw_mouse_dy = 0, g_hw_scroll_x = 0, g_hw_scroll_y = 0;
+static uint8_t g_hw_mouse_btn [3];
+static float g_virt_mouse_dx = 0, g_virt_mouse_dy = 0, g_virt_scroll_x = 0, g_virt_scroll_y = 0;
+static uint8_t g_virt_mouse_btn [3];
+static float g_virt_ax = 0, g_virt_ay = 0;
+static NSMutableSet<NSString *> *g_virt_buttons = nil;
+static NSMutableString *g_typed_text = nil;
+static int g_cursor_locked = 0;
+static int g_quit_requested = 0;
+static int g_fps_cap = 60;
+static int g_screen_fill = 0;
+static int g_overlay_active = 0;
+static float g_look_sens = 1.0f;
+static BOOL g_invert_y = NO;
+static BOOL g_hw_started = NO;
+
+static int
+ForgeGCKeyToUnityKey (GCKeyCode code)
+{
+	if (code >= GCKeyCodeKeyA && code <= GCKeyCodeKeyZ)
+		return 97 + (int) (code - GCKeyCodeKeyA);
+	if (code >= GCKeyCodeOne && code <= GCKeyCodeNine)
+		return 49 + (int) (code - GCKeyCodeOne);
+	if (code == GCKeyCodeZero) return 48;
+	if (code >= GCKeyCodeF1 && code <= GCKeyCodeF12)
+		return 282 + (int) (code - GCKeyCodeF1);
+	switch (code) {
+		case GCKeyCodeReturnOrEnter: return 13;
+		case GCKeyCodeEscape: return 27;
+		case GCKeyCodeDeleteOrBackspace: return 8;
+		case GCKeyCodeTab: return 9;
+		case GCKeyCodeSpacebar: return 32;
+		case GCKeyCodeMinus: return 45;
+		case GCKeyCodeEqualSign: return 61;
+		case GCKeyCodeOpenBracket: return 91;
+		case GCKeyCodeCloseBracket: return 93;
+		case GCKeyCodeBackslash: return 92;
+		case GCKeyCodeSemicolon: return 59;
+		case GCKeyCodeQuote: return 39;
+		case GCKeyCodeGraveAccentAndTilde: return 96;
+		case GCKeyCodeComma: return 44;
+		case GCKeyCodePeriod: return 46;
+		case GCKeyCodeSlash: return 47;
+		case GCKeyCodeCapsLock: return 301;
+		case GCKeyCodeUpArrow: return 273;
+		case GCKeyCodeDownArrow: return 274;
+		case GCKeyCodeRightArrow: return 275;
+		case GCKeyCodeLeftArrow: return 276;
+		case GCKeyCodeRightShift: return 303;
+		case GCKeyCodeLeftShift: return 304;
+		case GCKeyCodeRightControl: return 305;
+		case GCKeyCodeLeftControl: return 306;
+		case GCKeyCodeRightAlt: return 307;
+		case GCKeyCodeLeftAlt: return 308;
+		case GCKeyCodeLeftGUI: return 310;
+		case GCKeyCodeRightGUI: return 309;
+		default: return 0;
+	}
+}
+
+static int
+ForgeKeyCodeFromString (NSString *s)
+{
+	if (!s || !s.length) return 0;
+	NSString *l = s.lowercaseString;
+	if (l.length == 1) {
+		unichar ch = [l characterAtIndex: 0];
+		if (ch >= 'a' && ch <= 'z') return (int) ch;
+		if (ch >= '0' && ch <= '9') return (int) ch;
+	}
+	if ([l hasPrefix: @"alpha"] && l.length == 6) {
+		unichar ch = [l characterAtIndex: 5];
+		if (ch >= '0' && ch <= '9') return (int) ch;
+	}
+	if ([l hasPrefix: @"f"] && l.length <= 3) {
+		int n = [l substringFromIndex: 1].intValue;
+		if (n >= 1 && n <= 12) return 281 + n;
+	}
+	if ([l isEqualToString: @"space"]) return 32;
+	if ([l isEqualToString: @"escape"] || [l isEqualToString: @"esc"]) return 27;
+	if ([l isEqualToString: @"return"] || [l isEqualToString: @"enter"]) return 13;
+	if ([l isEqualToString: @"tab"]) return 9;
+	if ([l isEqualToString: @"backspace"]) return 8;
+	if ([l isEqualToString: @"leftshift"] || [l isEqualToString: @"shift"]) return 304;
+	if ([l isEqualToString: @"rightshift"]) return 303;
+	if ([l isEqualToString: @"leftcontrol"] || [l isEqualToString: @"leftctrl"] || [l isEqualToString: @"ctrl"]) return 306;
+	if ([l isEqualToString: @"rightcontrol"] || [l isEqualToString: @"rightctrl"]) return 305;
+	if ([l isEqualToString: @"leftalt"] || [l isEqualToString: @"alt"]) return 308;
+	if ([l isEqualToString: @"rightalt"]) return 307;
+	if ([l isEqualToString: @"uparrow"] || [l isEqualToString: @"up"]) return 273;
+	if ([l isEqualToString: @"downarrow"] || [l isEqualToString: @"down"]) return 274;
+	if ([l isEqualToString: @"rightarrow"] || [l isEqualToString: @"right"]) return 275;
+	if ([l isEqualToString: @"leftarrow"] || [l isEqualToString: @"left"]) return 276;
+	if ([l isEqualToString: @"mouse0"]) return 323;
+	if ([l isEqualToString: @"mouse1"]) return 324;
+	if ([l isEqualToString: @"mouse2"]) return 325;
+	return 0;
+}
+
+static void
+ForgeAttachKeyboard (GCKeyboard *kb)
+{
+	if (!kb || !kb.keyboardInput) return;
+	kb.keyboardInput.keyChangedHandler = ^(GCKeyboardInput *keyboard, GCControllerButtonInput *key, GCKeyCode keyCode, BOOL pressed) {
+		int uk = ForgeGCKeyToUnityKey (keyCode);
+		if (uk > 0 && uk < 512) {
+			os_unfair_lock_lock (&g_input_lock);
+			g_hw_keys [uk] = pressed ? 1 : 0;
+			os_unfair_lock_unlock (&g_input_lock);
+		}
+	};
+}
+
+static void
+ForgeAttachMouse (GCMouse *mouse)
+{
+	if (!mouse || !mouse.mouseInput) return;
+	GCMouseInput *mi = mouse.mouseInput;
+	mi.mouseMovedHandler = ^(GCMouseInput *m, float deltaX, float deltaY) {
+		os_unfair_lock_lock (&g_input_lock);
+		g_hw_mouse_dx += deltaX;
+		g_hw_mouse_dy += deltaY;
+		os_unfair_lock_unlock (&g_input_lock);
+	};
+	mi.leftButton.pressedChangedHandler = ^(GCControllerButtonInput *b, float value, BOOL pressed) {
+		os_unfair_lock_lock (&g_input_lock);
+		g_hw_mouse_btn [0] = pressed ? 1 : 0;
+		os_unfair_lock_unlock (&g_input_lock);
+	};
+	if (mi.rightButton) {
+		mi.rightButton.pressedChangedHandler = ^(GCControllerButtonInput *b, float value, BOOL pressed) {
+			os_unfair_lock_lock (&g_input_lock);
+			g_hw_mouse_btn [1] = pressed ? 1 : 0;
+			os_unfair_lock_unlock (&g_input_lock);
+		};
+	}
+	if (mi.middleButton) {
+		mi.middleButton.pressedChangedHandler = ^(GCControllerButtonInput *b, float value, BOOL pressed) {
+			os_unfair_lock_lock (&g_input_lock);
+			g_hw_mouse_btn [2] = pressed ? 1 : 0;
+			os_unfair_lock_unlock (&g_input_lock);
+		};
+	}
+	if (mi.scroll) {
+		mi.scroll.valueChangedHandler = ^(GCControllerDirectionPad *dpad, float xValue, float yValue) {
+			os_unfair_lock_lock (&g_input_lock);
+			g_hw_scroll_x += xValue;
+			g_hw_scroll_y += yValue;
+			os_unfair_lock_unlock (&g_input_lock);
+		};
+	}
+}
+
+static void
+ForgeStartHardwareInput (void)
+{
+	if (g_hw_started) return;
+	g_hw_started = YES;
+	if (!g_virt_buttons) g_virt_buttons = [NSMutableSet new];
+	if (!g_typed_text) g_typed_text = [NSMutableString new];
+
+	if (GCKeyboard.coalescedKeyboard) ForgeAttachKeyboard (GCKeyboard.coalescedKeyboard);
+	for (GCMouse *m in GCMouse.mice) ForgeAttachMouse (m);
+
+	NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+	[nc addObserverForName: GCKeyboardDidConnectNotification object: nil queue: NSOperationQueue.mainQueue usingBlock: ^(NSNotification *n) {
+		ForgeAttachKeyboard ((GCKeyboard *) n.object);
+	}];
+	[nc addObserverForName: GCMouseDidConnectNotification object: nil queue: NSOperationQueue.mainQueue usingBlock: ^(NSNotification *n) {
+		ForgeAttachMouse ((GCMouse *) n.object);
+	}];
+	[GCController startWirelessControllerDiscoveryWithCompletionHandler: ^{}];
+}
+
+extern "C" __attribute__((visibility("default"))) int
+forge_overlay_active (void)
+{
+	return g_overlay_active;
+}
+
+extern "C" __attribute__((visibility("default"))) void
+forge_set_cursor_locked (int locked)
+{
+	g_cursor_locked = locked ? 1 : 0;
+}
+
+extern "C" __attribute__((visibility("default"))) void
+forge_input_poll (uint8_t *keys512, float *axes4, uint8_t *mouseBtns3, float *mouseDelta2, float *scroll2,
+                  int *outFpsCap, int *outScreenFill, char *outTextBuf, int textBufLen, int *outQuit)
+{
+	os_unfair_lock_lock (&g_input_lock);
+	if (keys512) {
+		for (int i = 0; i < 512; i++) {
+			uint8_t tap = 0;
+			if (g_tap_frames [i] > 0) {
+				g_tap_frames [i]--;
+				tap = 1;
+			}
+			keys512 [i] = (g_hw_keys [i] || g_virt_keys [i] || tap) ? 1 : 0;
+		}
+	}
+	float ax = g_virt_ax, ay = g_virt_ay, rx = 0, ry = 0;
+	uint8_t mb0 = g_hw_mouse_btn [0] || g_virt_mouse_btn [0];
+	uint8_t mb1 = g_hw_mouse_btn [1] || g_virt_mouse_btn [1];
+	uint8_t mb2 = g_hw_mouse_btn [2] || g_virt_mouse_btn [2];
+	float mdx = g_hw_mouse_dx + g_virt_mouse_dx;
+	float mdy = g_hw_mouse_dy + g_virt_mouse_dy;
+	g_hw_mouse_dx = g_hw_mouse_dy = g_virt_mouse_dx = g_virt_mouse_dy = 0;
+	float sx = g_hw_scroll_x + g_virt_scroll_x;
+	float sy = g_hw_scroll_y + g_virt_scroll_y;
+	g_hw_scroll_x = g_hw_scroll_y = g_virt_scroll_x = g_virt_scroll_y = 0;
+
+	GCController *ctrl = GCController.current ?: GCController.controllers.firstObject;
+	GCExtendedGamepad *gp = ctrl.extendedGamepad;
+	if (gp) {
+		float lx = gp.leftThumbstick.xAxis.value;
+		float ly = gp.leftThumbstick.yAxis.value;
+		if (fabsf (lx) > 0.15f && fabsf (ax) < 0.01f) ax = lx;
+		if (fabsf (ly) > 0.15f && fabsf (ay) < 0.01f) ay = ly;
+		if (keys512) {
+			if (lx > 0.35f || gp.dpad.right.isPressed) keys512 ['d'] = keys512 [275] = 1;
+			if (lx < -0.35f || gp.dpad.left.isPressed) keys512 ['a'] = keys512 [276] = 1;
+			if (ly > 0.35f || gp.dpad.up.isPressed) keys512 ['w'] = keys512 [273] = 1;
+			if (ly < -0.35f || gp.dpad.down.isPressed) keys512 ['s'] = keys512 [274] = 1;
+			if (gp.buttonA.isPressed) keys512 [32] = 1;
+			if (gp.buttonB.isPressed) keys512 [27] = 1;
+			if (gp.buttonX.isPressed) keys512 ['e'] = 1;
+			if (gp.buttonY.isPressed) keys512 ['f'] = 1;
+			if (gp.leftShoulder.isPressed) keys512 ['q'] = 1;
+			if (gp.leftThumbstickButton.isPressed) keys512 [304] = 1;
+			if (gp.buttonMenu.isPressed) keys512 [27] = 1;
+		}
+		rx = gp.rightThumbstick.xAxis.value;
+		ry = gp.rightThumbstick.yAxis.value;
+		if (fabsf (rx) > 0.15f) mdx += rx * 14.0f * g_look_sens;
+		if (fabsf (ry) > 0.15f) mdy += ry * 14.0f * g_look_sens * (g_invert_y ? -1.0f : 1.0f);
+		if (gp.rightShoulder.isPressed || gp.rightTrigger.value > 0.35f) mb0 = 1;
+		if (gp.leftTrigger.value > 0.35f) mb1 = 1;
+	}
+	if (keys512) {
+		if (keys512 [323]) mb0 = 1;
+		if (keys512 [324]) mb1 = 1;
+		if (keys512 [325]) mb2 = 1;
+	}
+	if (axes4) { axes4 [0] = ax; axes4 [1] = ay; axes4 [2] = rx; axes4 [3] = ry; }
+	if (mouseBtns3) { mouseBtns3 [0] = mb0; mouseBtns3 [1] = mb1; mouseBtns3 [2] = mb2; }
+	if (mouseDelta2) { mouseDelta2 [0] = mdx; mouseDelta2 [1] = mdy; }
+	if (scroll2) { scroll2 [0] = sx; scroll2 [1] = sy; }
+	if (outFpsCap) *outFpsCap = g_fps_cap;
+	if (outScreenFill) *outScreenFill = g_screen_fill;
+	if (outTextBuf && textBufLen > 0) {
+		if (g_typed_text.length > 0) {
+			strlcpy (outTextBuf, g_typed_text.UTF8String, (size_t) textBufLen);
+			[g_typed_text setString: @""];
+		} else {
+			outTextBuf [0] = 0;
+		}
+	}
+	if (outQuit) { *outQuit = g_quit_requested; g_quit_requested = 0; }
+	os_unfair_lock_unlock (&g_input_lock);
+}
+
+extern "C" __attribute__((visibility("default"))) int
+forge_poll_button_names (char *buf, int bufLen)
+{
+	if (!buf || bufLen <= 0) return 0;
+	buf [0] = 0;
+	os_unfair_lock_lock (&g_input_lock);
+	NSMutableArray<NSString *> *names = [NSMutableArray arrayWithArray: g_virt_buttons.allObjects ?: @[]];
+	GCController *ctrl = GCController.current ?: GCController.controllers.firstObject;
+	GCExtendedGamepad *gp = ctrl.extendedGamepad;
+	if (gp) {
+		if (gp.buttonA.isPressed) [names addObject: @"Jump"];
+		if (gp.buttonB.isPressed) [names addObject: @"Cancel"];
+		if (gp.buttonX.isPressed) [names addObject: @"Use"];
+		if (gp.rightShoulder.isPressed || gp.rightTrigger.value > 0.35f) [names addObject: @"Attack"];
+	}
+	NSString *joined = [names componentsJoinedByString: @","];
+	strlcpy (buf, joined.UTF8String, (size_t) bufLen);
+	int n = (int) joined.length;
+	os_unfair_lock_unlock (&g_input_lock);
+	return n;
+}
+
+@interface ForgeOverlayWindow : UIWindow
+@end
+
+@interface ForgeControlsView : UIView
+@property (nonatomic, copy) NSArray<NSMutableDictionary *> * (^activeControlsBlock)(void);
+@property (nonatomic, copy) BOOL (^isEditingBlock)(void);
+@property (nonatomic, copy) BOOL (^isHiddenBlock)(void);
+@property (nonatomic, copy) BOOL (^isMenuOpenBlock)(void);
+@property (nonatomic, copy) CGFloat (^opacityBlock)(void);
+@property (nonatomic, copy) NSInteger (^selectedIndexBlock)(void);
+@property (nonatomic, copy) void (^onSelectIndex)(NSInteger idx);
+@property (nonatomic, copy) void (^onLayoutChanged)(void);
+@property (nonatomic, weak) UIView *menuButtonView;
+@property (nonatomic, weak) UIView *menuPanelView;
+@property (nonatomic, weak) UIView *editorBarView;
+@end
+
+@interface ForgeOverlayVC : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *gameDir;
+@property (nonatomic, assign) BOOL isGodot;
+@end
+
+@implementation ForgeOverlayWindow
+- (UIView *)hitTest: (CGPoint)point withEvent: (UIEvent *)event
+{
+	UIView *hit = [super hitTest: point withEvent: event];
+	if (!hit || hit == self || hit == self.rootViewController.view)
+		return nil;
+	return hit;
+}
+@end
+
+@implementation ForgeControlsView {
+	NSMapTable<UITouch *, NSMutableDictionary *> *_activeTouches;
+	NSMutableSet<NSNumber *> *_toggledControls;
+	NSInteger _dragIdx;
+	BOOL _resizing;
+	CGPoint _dragStart;
+	CGRect _origNorm;
+	BOOL _snap;
+}
+
+- (instancetype)initWithFrame: (CGRect)frame
+{
+	if ((self = [super initWithFrame: frame])) {
+		self.backgroundColor = UIColor.clearColor;
+		self.multipleTouchEnabled = YES;
+		_activeTouches = [NSMapTable strongToStrongObjectsMapTable];
+		_toggledControls = [NSMutableSet new];
+		_dragIdx = -1;
+		_snap = YES;
+	}
+	return self;
+}
+
+- (CGRect)rectForControl: (NSDictionary *)c
+{
+	CGSize sz = self.bounds.size;
+	CGFloat s = MIN (sz.width, sz.height);
+	if (s <= 0) return CGRectZero;
+	NSString *type = c [@"type"] ?: @"button";
+	CGFloat x = [c [@"x"] doubleValue];
+	CGFloat y = [c [@"y"] doubleValue];
+	if ([type isEqualToString: @"look"]) {
+		CGFloat w = [c [@"w"] doubleValue] ?: 0.5;
+		CGFloat h = [c [@"h"] doubleValue] ?: 0.8;
+		return CGRectMake (x * sz.width, y * sz.height, w * sz.width, h * sz.height);
+	}
+	CGFloat side = ([c [@"size"] doubleValue] ?: 0.14) * s;
+	if ([type isEqualToString: @"wheel"]) {
+		return CGRectMake (x * sz.width - side * 0.28, y * sz.height - side * 0.5, side * 0.56, side);
+	}
+	return CGRectMake (x * sz.width - side * 0.5, y * sz.height - side * 0.5, side, side);
+}
+
+- (NSInteger)hitControlAt: (CGPoint)pt
+{
+	NSArray *list = self.activeControlsBlock ? self.activeControlsBlock () : @[];
+	BOOL editing = self.isEditingBlock && self.isEditingBlock ();
+	for (NSInteger i = (NSInteger) list.count - 1; i >= 0; i--) {
+		NSDictionary *c = list [i];
+		if (!editing) {
+			NSString *mode = c [@"mode"] ?: @"all";
+			if ([mode isEqualToString: @"play"] && !g_cursor_locked) continue;
+			if ([mode isEqualToString: @"menu"] && g_cursor_locked) continue;
+		}
+		CGRect r = [self rectForControl: c];
+		if (CGRectContainsPoint (CGRectInset (r, -6, -6), pt))
+			return i;
+	}
+	return -1;
+}
+
+- (UIView *)hitTest: (CGPoint)point withEvent: (UIEvent *)event
+{
+	if (self.menuPanelView && !self.menuPanelView.hidden && CGRectContainsPoint (self.menuPanelView.frame, point))
+		return [super hitTest: point withEvent: event];
+	if (self.editorBarView && !self.editorBarView.hidden && CGRectContainsPoint (self.editorBarView.frame, point))
+		return [super hitTest: point withEvent: event];
+	if (self.menuButtonView && CGRectContainsPoint (CGRectInset (self.menuButtonView.frame, -8, -8), point))
+		return self.menuButtonView;
+	if (self.isMenuOpenBlock && self.isMenuOpenBlock ())
+		return self;
+	BOOL editing = self.isEditingBlock && self.isEditingBlock ();
+	if (!editing && self.isHiddenBlock && self.isHiddenBlock ())
+		return nil;
+	if (editing)
+		return self;
+	if ([self hitControlAt: point] >= 0)
+		return self;
+	return nil;
+}
+
+- (void)applyKeyString: (NSString *)ks held: (BOOL)held
+{
+	if (!ks.length) return;
+	for (NSString *part in [ks componentsSeparatedByString: @"+"]) {
+		int uk = ForgeKeyCodeFromString (part);
+		if (uk > 0 && uk < 512)
+			g_virt_keys [uk] = held ? 1 : 0;
+	}
+}
+
+- (void)syncControlsState
+{
+	os_unfair_lock_lock (&g_input_lock);
+	memset (g_virt_keys, 0, sizeof (g_virt_keys));
+	memset (g_virt_mouse_btn, 0, sizeof (g_virt_mouse_btn));
+	g_virt_ax = 0;
+	g_virt_ay = 0;
+	[g_virt_buttons removeAllObjects];
+
+	NSArray *list = self.activeControlsBlock ? self.activeControlsBlock () : @[];
+	for (NSNumber *tIdx in _toggledControls) {
+		NSInteger idx = tIdx.integerValue;
+		if (idx >= 0 && idx < (NSInteger) list.count) {
+			NSDictionary *c = list [idx];
+			[self applyKeyString: c [@"key"] held: YES];
+			NSString *lbl = c [@"label"];
+			if (lbl.length) [g_virt_buttons addObject: lbl];
+		}
+	}
+
+	for (UITouch *t in _activeTouches) {
+		NSDictionary *info = [_activeTouches objectForKey: t];
+		NSInteger idx = [info [@"idx"] integerValue];
+		if (idx < 0 || idx >= (NSInteger) list.count) continue;
+		NSDictionary *c = list [idx];
+		NSString *type = c [@"type"] ?: @"button";
+		if ([type isEqualToString: @"button"]) {
+			[self applyKeyString: c [@"key"] held: YES];
+			NSString *lbl = c [@"label"];
+			if (lbl.length) [g_virt_buttons addObject: lbl];
+		} else if ([type isEqualToString: @"stick"] || [type isEqualToString: @"dpad"]) {
+			CGFloat vx = [info [@"vx"] doubleValue];
+			CGFloat vy = [info [@"vy"] doubleValue];
+			if ([type isEqualToString: @"stick"]) {
+				g_virt_ax = (float) vx;
+				g_virt_ay = (float) (-vy);
+			}
+			if (vy < -0.3) [self applyKeyString: (c [@"up"] ?: @"W") held: YES];
+			if (vy > 0.3) [self applyKeyString: (c [@"down"] ?: @"S") held: YES];
+			if (vx < -0.3) [self applyKeyString: (c [@"left"] ?: @"A") held: YES];
+			if (vx > 0.3) [self applyKeyString: (c [@"right"] ?: @"D") held: YES];
+			if ([type isEqualToString: @"stick"] && hypot (vx, vy) > 0.85)
+				[self applyKeyString: c [@"edgeKey"] held: YES];
+		}
+	}
+	os_unfair_lock_unlock (&g_input_lock);
+	[self setNeedsDisplay];
+}
+
+- (void)touchesBegan: (NSSet<UITouch *> *)touches withEvent: (UIEvent *)event
+{
+	BOOL editing = self.isEditingBlock && self.isEditingBlock ();
+	NSArray *list = self.activeControlsBlock ? self.activeControlsBlock () : @[];
+	for (UITouch *t in touches) {
+		CGPoint pt = [t locationInView: self];
+		NSInteger idx = [self hitControlAt: pt];
+		if (editing) {
+			_dragIdx = idx;
+			if (self.onSelectIndex) self.onSelectIndex (idx);
+			if (idx >= 0) {
+				NSDictionary *c = list [idx];
+				CGRect r = [self rectForControl: c];
+				CGPoint corner = CGPointMake (CGRectGetMaxX (r), CGRectGetMaxY (r));
+				_resizing = hypot (pt.x - corner.x, pt.y - corner.y) < 26;
+				_dragStart = pt;
+				_origNorm = CGRectMake ([c [@"x"] doubleValue], [c [@"y"] doubleValue],
+				                        [c [@"size"] doubleValue] ?: 0.14, 0);
+			}
+			[self setNeedsDisplay];
+			return;
+		}
+		if (idx < 0) continue;
+		NSDictionary *c = list [idx];
+		NSString *type = c [@"type"] ?: @"button";
+		if ([type isEqualToString: @"button"] && [c [@"toggle"] boolValue]) {
+			NSNumber *key = @(idx);
+			if ([_toggledControls containsObject: key]) [_toggledControls removeObject: key];
+			else [_toggledControls addObject: key];
+		}
+		NSMutableDictionary *info = [@{ @"idx": @(idx), @"origin": [NSValue valueWithCGPoint: pt], @"last": [NSValue valueWithCGPoint: pt], @"vx": @0, @"vy": @0 } mutableCopy];
+		[_activeTouches setObject: info forKey: t];
+	}
+	[self syncControlsState];
+}
+
+- (void)touchesMoved: (NSSet<UITouch *> *)touches withEvent: (UIEvent *)event
+{
+	BOOL editing = self.isEditingBlock && self.isEditingBlock ();
+	NSArray<NSMutableDictionary *> *list = self.activeControlsBlock ? self.activeControlsBlock () : @[];
+	if (editing && _dragIdx >= 0 && _dragIdx < (NSInteger) list.count) {
+		UITouch *t = touches.anyObject;
+		CGPoint pt = [t locationInView: self];
+		CGSize sz = self.bounds.size;
+		CGFloat s = MIN (sz.width, sz.height);
+		NSMutableDictionary *c = list [_dragIdx];
+		if (_resizing && s > 0) {
+			CGFloat d = MAX (pt.x - _dragStart.x, pt.y - _dragStart.y) / s;
+			CGFloat ns = MAX (0.07, MIN (0.45, _origNorm.size.width + d));
+			c [@"size"] = @(ns);
+		} else if (sz.width > 0 && sz.height > 0) {
+			CGFloat nx = MAX (0.04, MIN (0.96, _origNorm.origin.x + (pt.x - _dragStart.x) / sz.width));
+			CGFloat ny = MAX (0.04, MIN (0.96, _origNorm.origin.y + (pt.y - _dragStart.y) / sz.height));
+			if (_snap) {
+				nx = round (nx * 40.0) / 40.0;
+				ny = round (ny * 40.0) / 40.0;
+			}
+			c [@"x"] = @(nx);
+			c [@"y"] = @(ny);
+		}
+		if (self.onLayoutChanged) self.onLayoutChanged ();
+		[self setNeedsDisplay];
+		return;
+	}
+
+	for (UITouch *t in touches) {
+		NSMutableDictionary *info = [_activeTouches objectForKey: t];
+		if (!info) continue;
+		NSInteger idx = [info [@"idx"] integerValue];
+		if (idx < 0 || idx >= (NSInteger) list.count) continue;
+		NSDictionary *c = list [idx];
+		NSString *type = c [@"type"] ?: @"button";
+		CGPoint pt = [t locationInView: self];
+		CGPoint last = [info [@"last"] CGPointValue];
+		info [@"last"] = [NSValue valueWithCGPoint: pt];
+		if ([type isEqualToString: @"look"]) {
+			os_unfair_lock_lock (&g_input_lock);
+			g_virt_mouse_dx += (float) ((pt.x - last.x) * g_look_sens);
+			g_virt_mouse_dy += (float) ((last.y - pt.y) * g_look_sens * (g_invert_y ? -1.0f : 1.0f));
+			os_unfair_lock_unlock (&g_input_lock);
+		} else if ([type isEqualToString: @"wheel"]) {
+			os_unfair_lock_lock (&g_input_lock);
+			g_virt_scroll_y += (float) ((last.y - pt.y) * 0.08f);
+			os_unfair_lock_unlock (&g_input_lock);
+		} else if ([type isEqualToString: @"stick"] || [type isEqualToString: @"dpad"]) {
+			CGRect r = [self rectForControl: c];
+			CGPoint center = [c [@"floating"] boolValue] && [type isEqualToString: @"stick"]
+			               ? [info [@"origin"] CGPointValue]
+			               : CGPointMake (CGRectGetMidX (r), CGRectGetMidY (r));
+			CGFloat rad = MAX (20.0, r.size.width * 0.42);
+			CGFloat dx = (pt.x - center.x) / rad;
+			CGFloat dy = (pt.y - center.y) / rad;
+			CGFloat mag = hypot (dx, dy);
+			if (mag > 1.0) { dx /= mag; dy /= mag; }
+			info [@"vx"] = @(dx);
+			info [@"vy"] = @(dy);
+		}
+	}
+	[self syncControlsState];
+}
+
+- (void)touchesEnded: (NSSet<UITouch *> *)touches withEvent: (UIEvent *)event
+{
+	_dragIdx = -1;
+	for (UITouch *t in touches) [_activeTouches removeObjectForKey: t];
+	[self syncControlsState];
+}
+
+- (void)touchesCancelled: (NSSet<UITouch *> *)touches withEvent: (UIEvent *)event
+{
+	_dragIdx = -1;
+	for (UITouch *t in touches) [_activeTouches removeObjectForKey: t];
+	[self syncControlsState];
+}
+
+- (void)drawRect: (CGRect)rect
+{
+	BOOL editing = self.isEditingBlock && self.isEditingBlock ();
+	if (!editing && self.isHiddenBlock && self.isHiddenBlock ()) return;
+	NSArray *list = self.activeControlsBlock ? self.activeControlsBlock () : @[];
+	CGFloat op = self.opacityBlock ? self.opacityBlock () : 0.5;
+	if (editing) op = MAX (op, 0.75);
+	NSInteger sel = self.selectedIndexBlock ? self.selectedIndexBlock () : -1;
+	CGContextRef ctx = UIGraphicsGetCurrentContext ();
+
+	for (NSInteger i = 0; i < (NSInteger) list.count; i++) {
+		NSDictionary *c = list [i];
+		NSString *type = c [@"type"] ?: @"button";
+		if (!editing) {
+			NSString *mode = c [@"mode"] ?: @"all";
+			if ([mode isEqualToString: @"play"] && !g_cursor_locked) continue;
+			if ([mode isEqualToString: @"menu"] && g_cursor_locked) continue;
+			if ([type isEqualToString: @"look"]) continue;
+		}
+		CGRect r = [self rectForControl: c];
+		BOOL active = [_toggledControls containsObject: @(i)];
+		for (UITouch *t in _activeTouches) {
+			if ([[_activeTouches objectForKey: t] [@"idx"] integerValue] == i) { active = YES; break; }
+		}
+		UIColor *stroke = (editing && i == sel) ? Accent () : [UIColor colorWithWhite: 1 alpha: op * (active ? 0.95 : 0.6)];
+		UIColor *fill = [UIColor colorWithWhite: active ? 0.95 : 0.08 alpha: op * (active ? 0.42 : 0.48)];
+		CGContextSetStrokeColorWithColor (ctx, stroke.CGColor);
+		CGContextSetFillColorWithColor (ctx, fill.CGColor);
+		CGContextSetLineWidth (ctx, (editing && i == sel) ? 2.5 : 1.5);
+
+		if ([type isEqualToString: @"look"]) {
+			CGFloat dash [] = { 6, 4 };
+			CGContextSetLineDash (ctx, 0, dash, 2);
+			CGContextStrokeRect (ctx, r);
+			CGContextSetLineDash (ctx, 0, NULL, 0);
+		} else if ([type isEqualToString: @"wheel"]) {
+			UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect: r cornerRadius: r.size.width * 0.4];
+			[fill setFill]; [p fill];
+			[stroke setStroke]; [p stroke];
+		} else {
+			CGContextFillEllipseInRect (ctx, r);
+			CGContextStrokeEllipseInRect (ctx, r);
+			if ([type isEqualToString: @"stick"]) {
+				CGFloat vx = 0, vy = 0;
+				for (UITouch *t in _activeTouches) {
+					NSDictionary *info = [_activeTouches objectForKey: t];
+					if ([info [@"idx"] integerValue] == i) { vx = [info [@"vx"] doubleValue]; vy = [info [@"vy"] doubleValue]; break; }
+				}
+				CGFloat kr = r.size.width * 0.22;
+				CGRect knob = CGRectMake (CGRectGetMidX (r) + vx * r.size.width * 0.28 - kr,
+				                          CGRectGetMidY (r) + vy * r.size.height * 0.28 - kr, kr * 2, kr * 2);
+				[[UIColor colorWithWhite: 1 alpha: op * 0.85] setFill];
+				CGContextFillEllipseInRect (ctx, knob);
+			}
+		}
+
+		NSString *lbl = ([c [@"label"] length] ? c [@"label"] : ([type isEqualToString: @"button"] ? (c [@"key"] ?: @"") : type.uppercaseString));
+		if (lbl.length && ![type isEqualToString: @"stick"]) {
+			NSDictionary *attrs = @{ NSFontAttributeName: Font (MAX (11, MIN (16, r.size.height * 0.24)), UIFontWeightSemibold),
+			                         NSForegroundColorAttributeName: [UIColor colorWithWhite: 1 alpha: MIN (1.0, op + 0.35)] };
+			CGSize ts = [lbl sizeWithAttributes: attrs];
+			[lbl drawAtPoint: CGPointMake (CGRectGetMidX (r) - ts.width * 0.5, CGRectGetMidY (r) - ts.height * 0.5) withAttributes: attrs];
+		}
+		if (editing && i == sel && ![type isEqualToString: @"look"]) {
+			CGRect h = CGRectMake (CGRectGetMaxX (r) - 10, CGRectGetMaxY (r) - 10, 14, 14);
+			[Accent () setFill];
+			CGContextFillEllipseInRect (ctx, h);
+		}
+	}
+}
+@end
+
+@implementation ForgeOverlayVC {
+	NSMutableDictionary *_layout;
+	NSMutableArray<NSMutableDictionary *> *_controls;
+	NSMutableArray<NSMutableDictionary *> *_portraitControls;
+	ForgeControlsView *_controlsView;
+	UIButton *_menuBtn;
+	UIView *_menuPanel;
+	UIView *_editorBar;
+	UILabel *_fpsLabel;
+	UITextField *_kbField;
+	CADisplayLink *_displayLink;
+	CFTimeInterval _fpsLast;
+	int _fpsFrames;
+	BOOL _menuOpen;
+	BOOL _editing;
+	NSInteger _menuTab;
+	NSInteger _selectedIdx;
+	NSTimeInterval _quitArmedAt;
+	UIStackView *_tabContent;
+	NSArray<UIButton *> *_tabButtons;
+}
+
+- (NSString *)layoutPath
+{
+	NSString *saves = [[ForgeDir () stringByAppendingPathComponent: @"Saves"] stringByAppendingPathComponent: self.gameDir.lastPathComponent];
+	[NSFileManager.defaultManager createDirectoryAtPath: saves withIntermediateDirectories: YES attributes: nil error: nil];
+	return [saves stringByAppendingPathComponent: @"forge-layout.json"];
+}
+
+- (void)loadLayout
+{
+	NSData *d = [NSData dataWithContentsOfFile: [self layoutPath]];
+	NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData: d options: 0 error: nil] : nil;
+	_layout = [j isKindOfClass: NSDictionary.class] ? [j mutableCopy] : [NSMutableDictionary new];
+	if (!_layout [@"opacity"]) _layout [@"opacity"] = @0.5;
+	if (!_layout [@"lookSensitivity"]) _layout [@"lookSensitivity"] = @1.0;
+	if (!_layout [@"fpsCap"]) _layout [@"fpsCap"] = @60;
+	if (!_layout [@"pointer"]) _layout [@"pointer"] = @"direct";
+	if (!_layout [@"pointerSpeed"]) _layout [@"pointerSpeed"] = @1.6;
+	if (!_layout [@"orientation"]) _layout [@"orientation"] = @"landscape";
+	if (!_layout [@"screenFill"]) _layout [@"screenFill"] = @"native";
+	_controls = [NSMutableArray new];
+	for (id item in (_layout [@"controls"] ?: @[]))
+		if ([item isKindOfClass: NSDictionary.class]) [_controls addObject: [item mutableCopy]];
+	_portraitControls = [NSMutableArray new];
+	for (id item in (_layout [@"portraitControls"] ?: @[]))
+		if ([item isKindOfClass: NSDictionary.class]) [_portraitControls addObject: [item mutableCopy]];
+
+	g_look_sens = [_layout [@"lookSensitivity"] floatValue] ?: 1.0f;
+	g_invert_y = [_layout [@"invertY"] boolValue];
+	g_fps_cap = [_layout [@"fpsCap"] intValue];
+	NSString *sf = _layout [@"screenFill"] ?: @"native";
+	g_screen_fill = [sf isEqualToString: @"16:9"] ? 1 : [sf isEqualToString: @"fill"] ? 2 : [sf isEqualToString: @"fullrect"] ? 3 : 0;
+}
+
+- (void)saveLayout
+{
+	_layout [@"version"] = @2;
+	_layout [@"controls"] = _controls;
+	_layout [@"portraitControls"] = _portraitControls;
+	NSData *d = [NSJSONSerialization dataWithJSONObject: _layout options: NSJSONWritingPrettyPrinted error: nil];
+	if (d) [d writeToFile: [self layoutPath] atomically: YES];
+}
+
+- (NSMutableArray<NSMutableDictionary *> *)activeControls
+{
+	BOOL portrait = self.view.bounds.size.height > self.view.bounds.size.width;
+	return (portrait && _portraitControls.count > 0) ? _portraitControls : _controls;
+}
+
+- (void)viewDidLoad
+{
+	[super viewDidLoad];
+	[self loadLayout];
+	self.view.backgroundColor = UIColor.clearColor;
+	_selectedIdx = -1;
+
+	__weak typeof(self) ws = self;
+	_controlsView = [[ForgeControlsView alloc] initWithFrame: self.view.bounds];
+	_controlsView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	_controlsView.activeControlsBlock = ^{ return [ws activeControls]; };
+	_controlsView.isEditingBlock = ^{ return ws ? ws->_editing : NO; };
+	_controlsView.isHiddenBlock = ^{ return ws ? [ws->_layout [@"hidden"] boolValue] : NO; };
+	_controlsView.isMenuOpenBlock = ^{ return ws ? ws->_menuOpen : NO; };
+	_controlsView.opacityBlock = ^{ return ws ? (CGFloat) [ws->_layout [@"opacity"] doubleValue] : 0.5; };
+	_controlsView.selectedIndexBlock = ^{ return ws ? ws->_selectedIdx : -1; };
+	_controlsView.onSelectIndex = ^(NSInteger idx) { if (ws) ws->_selectedIdx = idx; };
+	_controlsView.onLayoutChanged = ^{};
+	[self.view addSubview: _controlsView];
+
+	_menuBtn = [UIButton buttonWithType: UIButtonTypeSystem];
+	_menuBtn.backgroundColor = [UIColor colorWithWhite: 0.08 alpha: 0.72];
+	_menuBtn.tintColor = UIColor.whiteColor;
+	_menuBtn.layer.cornerRadius = 12;
+	_menuBtn.layer.borderWidth = 1;
+	_menuBtn.layer.borderColor = [UIColor colorWithWhite: 1 alpha: 0.2].CGColor;
+	[_menuBtn setImage: Sym (@"line.3.horizontal", 18, UIFontWeightSemibold) forState: UIControlStateNormal];
+	[_menuBtn addTarget: self action: @selector(onMenuBtnTap) forControlEvents: UIControlEventTouchUpInside];
+	[self.view addSubview: _menuBtn];
+	_controlsView.menuButtonView = _menuBtn;
+
+	_fpsLabel = [UILabel new];
+	_fpsLabel.font = Font (12, UIFontWeightBold);
+	_fpsLabel.textColor = Accent ();
+	_fpsLabel.backgroundColor = [UIColor colorWithWhite: 0 alpha: 0.55];
+	_fpsLabel.textAlignment = NSTextAlignmentCenter;
+	_fpsLabel.layer.cornerRadius = 6;
+	_fpsLabel.clipsToBounds = YES;
+	_fpsLabel.hidden = ![_layout [@"showFps"] boolValue];
+	[self.view addSubview: _fpsLabel];
+
+	_kbField = [[UITextField alloc] initWithFrame: CGRectMake (-100, -100, 10, 10)];
+	_kbField.delegate = self;
+	_kbField.autocorrectionType = UITextAutocorrectionTypeNo;
+	_kbField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+	[self.view addSubview: _kbField];
+
+	[self buildMenuPanel];
+	[self buildEditorBar];
+
+	_displayLink = [CADisplayLink displayLinkWithTarget: self selector: @selector(onTick:)];
+	[_displayLink addToRunLoop: NSRunLoop.mainRunLoop forMode: NSRunLoopCommonModes];
+}
+
+- (void)onTick: (CADisplayLink *)dl
+{
+	if (_fpsLast == 0) _fpsLast = dl.timestamp;
+	_fpsFrames++;
+	CFTimeInterval dt = dl.timestamp - _fpsLast;
+	if (dt >= 0.5) {
+		int fps = (int) round (_fpsFrames / dt);
+		_fpsLabel.text = [NSString stringWithFormat: @"%d FPS", fps];
+		_fpsFrames = 0;
+		_fpsLast = dl.timestamp;
+	}
+}
+
+- (void)viewDidLayoutSubviews
+{
+	[super viewDidLayoutSubviews];
+	UIEdgeInsets sa = self.view.safeAreaInsets;
+	CGSize sz = self.view.bounds.size;
+	BOOL leftCorner = [_layout [@"menuCorner"] intValue] == 1;
+	CGFloat bx = leftCorner ? MAX (12, sa.left + 8) : (sz.width - MAX (12, sa.right + 8) - 44);
+	CGFloat by = MAX (12, sa.top + 8);
+	_menuBtn.frame = CGRectMake (bx, by, 44, 44);
+	_fpsLabel.frame = CGRectMake (leftCorner ? bx + 52 : bx - 72, by + 10, 64, 24);
+
+	CGFloat pw = MIN (440, sz.width - 28);
+	CGFloat ph = MIN (370, sz.height - 28);
+	_menuPanel.frame = CGRectMake ((sz.width - pw) * 0.5, (sz.height - ph) * 0.5, pw, ph);
+	_editorBar.frame = CGRectMake (12, by, sz.width - 72, 44);
+}
+
+- (void)buildMenuPanel
+{
+	_menuPanel = [UIView new];
+	_menuPanel.hidden = YES;
+	_menuPanel.backgroundColor = [UIColor colorWithWhite: 0.08 alpha: 0.92];
+	_menuPanel.layer.cornerRadius = 18;
+	_menuPanel.layer.borderWidth = 1;
+	_menuPanel.layer.borderColor = [UIColor colorWithWhite: 1 alpha: 0.16].CGColor;
+	[self.view addSubview: _menuPanel];
+	_controlsView.menuPanelView = _menuPanel;
+
+	UIStackView *root = [UIStackView new];
+	root.axis = UILayoutConstraintAxisVertical;
+	root.spacing = 10;
+	root.translatesAutoresizingMaskIntoConstraints = NO;
+	[_menuPanel addSubview: root];
+	[NSLayoutConstraint activateConstraints: @[
+		[root.topAnchor constraintEqualToAnchor: _menuPanel.topAnchor constant: 14],
+		[root.bottomAnchor constraintEqualToAnchor: _menuPanel.bottomAnchor constant: -14],
+		[root.leadingAnchor constraintEqualToAnchor: _menuPanel.leadingAnchor constant: 16],
+		[root.trailingAnchor constraintEqualToAnchor: _menuPanel.trailingAnchor constant: -16],
+	]];
+
+	UIStackView *hdr = [UIStackView new];
+	hdr.axis = UILayoutConstraintAxisHorizontal;
+	hdr.spacing = 6;
+	UILabel *title = [UILabel new];
+	title.text = @"ReForge";
+	title.font = Font (18, UIFontWeightBold);
+	title.textColor = Accent ();
+	[hdr addArrangedSubview: title];
+	UIView *sp = [UIView new];
+	[sp setContentHuggingPriority: UILayoutPriorityDefaultLow forAxis: UILayoutConstraintAxisHorizontal];
+	[hdr addArrangedSubview: sp];
+
+	NSMutableArray *tbtns = [NSMutableArray new];
+	NSArray *tnames = @[ @"Controls", @"Display", @"Game" ];
+	for (NSInteger i = 0; i < 3; i++) {
+		UIButton *tb = [UIButton buttonWithType: UIButtonTypeSystem];
+		tb.tag = i;
+		[tb setTitle: tnames [i] forState: UIControlStateNormal];
+		tb.titleLabel.font = Font (13, UIFontWeightSemibold);
+		tb.layer.cornerRadius = 8;
+		tb.contentEdgeInsets = UIEdgeInsetsMake (6, 10, 6, 10);
+		[tb addTarget: self action: @selector(onTabTap:) forControlEvents: UIControlEventTouchUpInside];
+		[hdr addArrangedSubview: tb];
+		[tbtns addObject: tb];
+	}
+	_tabButtons = tbtns;
+
+	UIButton *xb = [UIButton buttonWithType: UIButtonTypeSystem];
+	[xb setTitle: @"✕" forState: UIControlStateNormal];
+	xb.tintColor = UIColor.whiteColor;
+	xb.titleLabel.font = Font (15, UIFontWeightBold);
+	[xb addTarget: self action: @selector(onMenuBtnTap) forControlEvents: UIControlEventTouchUpInside];
+	[hdr addArrangedSubview: xb];
+	[root addArrangedSubview: hdr];
+
+	UIScrollView *scroll = [UIScrollView new];
+	[root addArrangedSubview: scroll];
+	_tabContent = [UIStackView new];
+	_tabContent.axis = UILayoutConstraintAxisVertical;
+	_tabContent.spacing = 10;
+	_tabContent.translatesAutoresizingMaskIntoConstraints = NO;
+	[scroll addSubview: _tabContent];
+	[NSLayoutConstraint activateConstraints: @[
+		[_tabContent.topAnchor constraintEqualToAnchor: scroll.topAnchor],
+		[_tabContent.bottomAnchor constraintEqualToAnchor: scroll.bottomAnchor],
+		[_tabContent.leadingAnchor constraintEqualToAnchor: scroll.leadingAnchor],
+		[_tabContent.trailingAnchor constraintEqualToAnchor: scroll.trailingAnchor],
+		[_tabContent.widthAnchor constraintEqualToAnchor: scroll.widthAnchor],
+	]];
+	[self refreshMenu];
+}
+
+- (void)buildEditorBar
+{
+	_editorBar = [UIView new];
+	_editorBar.hidden = YES;
+	_editorBar.backgroundColor = [UIColor colorWithWhite: 0.08 alpha: 0.9];
+	_editorBar.layer.cornerRadius = 12;
+	[self.view addSubview: _editorBar];
+	_controlsView.editorBarView = _editorBar;
+
+	UIStackView *row = [UIStackView new];
+	row.axis = UILayoutConstraintAxisHorizontal;
+	row.spacing = 6;
+	row.distribution = UIStackViewDistributionFillProportionally;
+	row.translatesAutoresizingMaskIntoConstraints = NO;
+	[_editorBar addSubview: row];
+	[NSLayoutConstraint activateConstraints: @[
+		[row.topAnchor constraintEqualToAnchor: _editorBar.topAnchor constant: 4],
+		[row.bottomAnchor constraintEqualToAnchor: _editorBar.bottomAnchor constant: -4],
+		[row.leadingAnchor constraintEqualToAnchor: _editorBar.leadingAnchor constant: 6],
+		[row.trailingAnchor constraintEqualToAnchor: _editorBar.trailingAnchor constant: -6],
+	]];
+
+	NSArray *items = @[
+		@[ @"+Btn", @"add_btn" ], @[ @"+Stick", @"add_stick" ], @[ @"+Dpad", @"add_dpad" ],
+		@[ @"+Look", @"add_look" ], @[ @"Del", @"del" ], @[ @"Cancel", @"cancel" ], @[ @"Save", @"save" ]
+	];
+	for (NSArray *it in items) {
+		UIButton *b = [UIButton buttonWithType: UIButtonTypeSystem];
+		[b setTitle: it [0] forState: UIControlStateNormal];
+		b.titleLabel.font = Font (12, UIFontWeightSemibold);
+		b.tintColor = [it [1] isEqualToString: @"save"] ? Accent () : UIColor.whiteColor;
+		b.accessibilityIdentifier = it [1];
+		[b addTarget: self action: @selector(onEditorAction:) forControlEvents: UIControlEventTouchUpInside];
+		[row addArrangedSubview: b];
+	}
+}
+
+- (void)onEditorAction: (UIButton *)b
+{
+	NSString *act = b.accessibilityIdentifier;
+	NSMutableArray *list = [self activeControls];
+	if ([act isEqualToString: @"add_btn"]) {
+		[list addObject: [@{ @"type": @"button", @"x": @0.5, @"y": @0.5, @"size": @0.13, @"key": @"E", @"mode": @"all" } mutableCopy]];
+		_selectedIdx = (NSInteger) list.count - 1;
+	} else if ([act isEqualToString: @"add_stick"]) {
+		[list addObject: [@{ @"type": @"stick", @"x": @0.22, @"y": @0.65, @"size": @0.28, @"mode": @"play", @"floating": @YES } mutableCopy]];
+		_selectedIdx = (NSInteger) list.count - 1;
+	} else if ([act isEqualToString: @"add_dpad"]) {
+		[list addObject: [@{ @"type": @"dpad", @"x": @0.22, @"y": @0.65, @"size": @0.28, @"mode": @"all" } mutableCopy]];
+		_selectedIdx = (NSInteger) list.count - 1;
+	} else if ([act isEqualToString: @"add_look"]) {
+		[list addObject: [@{ @"type": @"look", @"x": @0.5, @"y": @0.15, @"w": @0.45, @"h": @0.7, @"mode": @"play" } mutableCopy]];
+		_selectedIdx = (NSInteger) list.count - 1;
+	} else if ([act isEqualToString: @"del"] && _selectedIdx >= 0 && _selectedIdx < (NSInteger) list.count) {
+		[list removeObjectAtIndex: _selectedIdx];
+		_selectedIdx = -1;
+	} else if ([act isEqualToString: @"cancel"]) {
+		_editing = NO;
+		_editorBar.hidden = YES;
+		[self loadLayout];
+		[_menuBtn setImage: Sym (@"line.3.horizontal", 18, UIFontWeightSemibold) forState: UIControlStateNormal];
+		[_menuBtn setTitle: nil forState: UIControlStateNormal];
+	} else if ([act isEqualToString: @"save"]) {
+		_editing = NO;
+		_editorBar.hidden = YES;
+		[self saveLayout];
+		[_menuBtn setImage: Sym (@"line.3.horizontal", 18, UIFontWeightSemibold) forState: UIControlStateNormal];
+		[_menuBtn setTitle: nil forState: UIControlStateNormal];
+	}
+	[_controlsView setNeedsDisplay];
+}
+
+- (void)onMenuBtnTap
+{
+	if (_editing) {
+		_editing = NO;
+		_editorBar.hidden = YES;
+		[self saveLayout];
+		[_menuBtn setImage: Sym (@"line.3.horizontal", 18, UIFontWeightSemibold) forState: UIControlStateNormal];
+		[_menuBtn setTitle: nil forState: UIControlStateNormal];
+		[_controlsView setNeedsDisplay];
+		return;
+	}
+	_menuOpen = !_menuOpen;
+	_menuPanel.hidden = !_menuOpen;
+	_quitArmedAt = 0;
+	if (_menuOpen) [self refreshMenu];
+}
+
+- (void)onTabTap: (UIButton *)b
+{
+	_menuTab = b.tag;
+	_quitArmedAt = 0;
+	[self refreshMenu];
+}
+
+- (UIView *)rowWithLabel: (NSString *)txt control: (UIView *)ctrl
+{
+	UIStackView *r = [UIStackView new];
+	r.axis = UILayoutConstraintAxisHorizontal;
+	r.alignment = UIStackViewAlignmentCenter;
+	r.spacing = 10;
+	UILabel *l = [UILabel new];
+	l.text = txt;
+	l.font = Font (14, UIFontWeightMedium);
+	l.textColor = UIColor.whiteColor;
+	[r addArrangedSubview: l];
+	[r addArrangedSubview: ctrl];
+	return r;
+}
+
+- (void)refreshMenu
+{
+	for (NSInteger i = 0; i < (NSInteger) _tabButtons.count; i++) {
+		UIButton *b = _tabButtons [i];
+		b.backgroundColor = (i == _menuTab) ? Accent () : [UIColor colorWithWhite: 1 alpha: 0.1];
+		b.tintColor = (i == _menuTab) ? OnAccent () : UIColor.whiteColor;
+	}
+	for (UIView *v in [_tabContent.arrangedSubviews copy]) {
+		[_tabContent removeArrangedSubview: v];
+		[v removeFromSuperview];
+	}
+
+	if (_menuTab == 0) {
+		UIStackView *top = [UIStackView new];
+		top.axis = UILayoutConstraintAxisHorizontal;
+		top.spacing = 8;
+		top.distribution = UIStackViewDistributionFillEqually;
+		UIButton *editB = PillButton (@"Edit layout", @"slider.horizontal.3", YES);
+		[editB addTarget: self action: @selector(onStartEdit) forControlEvents: UIControlEventTouchUpInside];
+		BOOL hid = [_layout [@"hidden"] boolValue];
+		UIButton *hidB = PillButton (hid ? @"Show controls" : @"Hide controls", hid ? @"eye" : @"eye.slash", NO);
+		[hidB addTarget: self action: @selector(onToggleHidden) forControlEvents: UIControlEventTouchUpInside];
+		[top addArrangedSubview: editB];
+		[top addArrangedSubview: hidB];
+		[_tabContent addArrangedSubview: top];
+
+		UISlider *opS = [UISlider new];
+		opS.minimumValue = 0.05f; opS.maximumValue = 1.0f; opS.value = [_layout [@"opacity"] floatValue];
+		opS.tintColor = Accent ();
+		[opS addTarget: self action: @selector(onOpacityChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Opacity" control: opS]];
+
+		UISlider *lsS = [UISlider new];
+		lsS.minimumValue = 0.1f; lsS.maximumValue = 4.0f; lsS.value = [_layout [@"lookSensitivity"] floatValue];
+		lsS.tintColor = Accent ();
+		[lsS addTarget: self action: @selector(onLookSensChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Look sens" control: lsS]];
+
+		UISwitch *inv = [UISwitch new];
+		inv.on = [_layout [@"invertY"] boolValue];
+		inv.onTintColor = Accent ();
+		[inv addTarget: self action: @selector(onInvertYChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Invert look Y" control: inv]];
+
+		NSMutableArray *hw = [NSMutableArray new];
+		if (GCController.controllers.count > 0) [hw addObject: [NSString stringWithFormat: @"%lu Controller", (unsigned long) GCController.controllers.count]];
+		if (GCMouse.mice.count > 0) [hw addObject: @"Mouse"];
+		if (GCKeyboard.coalescedKeyboard != nil) [hw addObject: @"Keyboard"];
+		UILabel *hwL = [UILabel new];
+		hwL.font = Font (12, UIFontWeightRegular);
+		hwL.textColor = [UIColor colorWithWhite: 1 alpha: 0.6];
+		hwL.text = hw.count ? [NSString stringWithFormat: @"Connected: %@", [hw componentsJoinedByString: @" · "]]
+		                    : @"Bluetooth controller, mouse & keyboard ready.";
+		[_tabContent addArrangedSubview: hwL];
+	} else if (_menuTab == 1) {
+		UISegmentedControl *fpsSeg = [[UISegmentedControl alloc] initWithItems: @[ @"30", @"60", @"120", @"Max" ]];
+		int cap = [_layout [@"fpsCap"] intValue];
+		fpsSeg.selectedSegmentIndex = cap == 30 ? 0 : cap == 120 ? 2 : cap == 0 ? 3 : 1;
+		[fpsSeg addTarget: self action: @selector(onFpsChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"FPS cap" control: fpsSeg]];
+
+		UISegmentedControl *orSeg = [[UISegmentedControl alloc] initWithItems: @[ @"Landscape", @"Portrait", @"Auto" ]];
+		NSString *ori = _layout [@"orientation"] ?: @"landscape";
+		orSeg.selectedSegmentIndex = [ori isEqualToString: @"portrait"] ? 1 : [ori isEqualToString: @"auto"] ? 2 : 0;
+		[orSeg addTarget: self action: @selector(onOrientationChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Orientation" control: orSeg]];
+
+		UISegmentedControl *aspSeg = [[UISegmentedControl alloc] initWithItems: @[ @"Native", @"16:9", @"Fill", @"Full" ]];
+		NSString *sf = _layout [@"screenFill"] ?: @"native";
+		aspSeg.selectedSegmentIndex = [sf isEqualToString: @"16:9"] ? 1 : [sf isEqualToString: @"fill"] ? 2 : [sf isEqualToString: @"fullrect"] ? 3 : 0;
+		[aspSeg addTarget: self action: @selector(onAspectChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Aspect" control: aspSeg]];
+
+		UISwitch *fpsSw = [UISwitch new];
+		fpsSw.on = [_layout [@"showFps"] boolValue];
+		fpsSw.onTintColor = Accent ();
+		[fpsSw addTarget: self action: @selector(onShowFpsChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Show FPS" control: fpsSw]];
+
+		UISegmentedControl *mcSeg = [[UISegmentedControl alloc] initWithItems: @[ @"Top left", @"Top right" ]];
+		mcSeg.selectedSegmentIndex = [_layout [@"menuCorner"] intValue] == 1 ? 0 : 1;
+		[mcSeg addTarget: self action: @selector(onMenuCornerChanged:) forControlEvents: UIControlEventValueChanged];
+		[_tabContent addArrangedSubview: [self rowWithLabel: @"Menu button" control: mcSeg]];
+	} else {
+		UIButton *kb = PillButton (@"Keyboard", @"keyboard", NO);
+		[kb addTarget: self action: @selector(onOpenKeyboard) forControlEvents: UIControlEventTouchUpInside];
+		[_tabContent addArrangedSubview: kb];
+
+		UIStackView *qrow = [UIStackView new];
+		qrow.axis = UILayoutConstraintAxisHorizontal;
+		qrow.spacing = 6;
+		qrow.distribution = UIStackViewDistributionFillEqually;
+		NSArray *qk = @[ @[ @"Esc", @27 ], @[ @"Tab", @9 ], @[ @"Enter", @13 ], @[ @"F5", @286 ], @[ @"F9", @290 ] ];
+		for (NSArray *it in qk) {
+			UIButton *b = PillButton (it [0], nil, NO);
+			b.tag = [it [1] integerValue];
+			[b addTarget: self action: @selector(onQuickKey:) forControlEvents: UIControlEventTouchUpInside];
+			[qrow addArrangedSubview: b];
+		}
+		[_tabContent addArrangedSubview: qrow];
+
+		UIButton *quit = PillButton (NSDate.date.timeIntervalSince1970 - _quitArmedAt < 3.0 ? @"Tap again to quit" : @"Quit game", @"power", NO);
+		quit.tintColor = UIColor.systemRedColor;
+		[quit addTarget: self action: @selector(onQuitTap) forControlEvents: UIControlEventTouchUpInside];
+		[_tabContent addArrangedSubview: quit];
+	}
+}
+
+- (void)onStartEdit
+{
+	_menuOpen = NO;
+	_menuPanel.hidden = YES;
+	_editing = YES;
+	_editorBar.hidden = NO;
+	_selectedIdx = -1;
+	[_menuBtn setImage: nil forState: UIControlStateNormal];
+	[_menuBtn setTitle: @"OK" forState: UIControlStateNormal];
+	[_controlsView setNeedsDisplay];
+}
+
+- (void)onToggleHidden
+{
+	_layout [@"hidden"] = @(![_layout [@"hidden"] boolValue]);
+	[self saveLayout];
+	[self refreshMenu];
+	[_controlsView setNeedsDisplay];
+}
+
+- (void)onOpacityChanged: (UISlider *)s { _layout [@"opacity"] = @(s.value); [self saveLayout]; [_controlsView setNeedsDisplay]; }
+- (void)onLookSensChanged: (UISlider *)s { _layout [@"lookSensitivity"] = @(s.value); g_look_sens = s.value; [self saveLayout]; }
+- (void)onInvertYChanged: (UISwitch *)s { _layout [@"invertY"] = @(s.on); g_invert_y = s.on; [self saveLayout]; }
+
+- (void)onFpsChanged: (UISegmentedControl *)s
+{
+	int caps [] = { 30, 60, 120, 0 };
+	g_fps_cap = caps [s.selectedSegmentIndex];
+	_layout [@"fpsCap"] = @(g_fps_cap);
+	[self saveLayout];
+}
+
+- (void)onOrientationChanged: (UISegmentedControl *)s
+{
+	NSArray *ors = @[ @"landscape", @"portrait", @"auto" ];
+	_layout [@"orientation"] = ors [s.selectedSegmentIndex];
+	[self saveLayout];
+	if (self.isGodot) ForgeApplyGodotDisplay (_layout [@"orientation"], _layout [@"screenFill"]);
+}
+
+- (void)onAspectChanged: (UISegmentedControl *)s
+{
+	NSArray *fills = @[ @"native", @"16:9", @"fill", @"fullrect" ];
+	_layout [@"screenFill"] = fills [s.selectedSegmentIndex];
+	g_screen_fill = (int) s.selectedSegmentIndex;
+	[self saveLayout];
+	if (self.isGodot) ForgeApplyGodotDisplay (_layout [@"orientation"], _layout [@"screenFill"]);
+}
+
+- (void)onShowFpsChanged: (UISwitch *)s
+{
+	_layout [@"showFps"] = @(s.on);
+	_fpsLabel.hidden = !s.on;
+	[self saveLayout];
+}
+
+- (void)onMenuCornerChanged: (UISegmentedControl *)s
+{
+	_layout [@"menuCorner"] = @(s.selectedSegmentIndex == 0 ? 1 : 0);
+	[self saveLayout];
+	[self.view setNeedsLayout];
+}
+
+- (void)onOpenKeyboard
+{
+	_menuOpen = NO;
+	_menuPanel.hidden = YES;
+	[_kbField becomeFirstResponder];
+}
+
+- (void)onQuickKey: (UIButton *)b
+{
+	int uk = (int) b.tag;
+	if (uk > 0 && uk < 512) {
+		os_unfair_lock_lock (&g_input_lock);
+		g_tap_frames [uk] = 2;
+		os_unfair_lock_unlock (&g_input_lock);
+	}
+	_menuOpen = NO;
+	_menuPanel.hidden = YES;
+}
+
+- (void)onQuitTap
+{
+	NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+	if (now - _quitArmedAt < 3.0) {
+		g_quit_requested = 1;
+		if (self.isGodot) exit (0);
+		return;
+	}
+	_quitArmedAt = now;
+	[self refreshMenu];
+}
+
+- (BOOL)textField: (UITextField *)tf shouldChangeCharactersInRange: (NSRange)range replacementString: (NSString *)string
+{
+	os_unfair_lock_lock (&g_input_lock);
+	if (string.length == 0) {
+		[g_typed_text appendString: @"\b"];
+		g_tap_frames [8] = 1;
+	} else {
+		[g_typed_text appendString: string];
+	}
+	os_unfair_lock_unlock (&g_input_lock);
+	return NO;
+}
+
+- (BOOL)textFieldShouldReturn: (UITextField *)tf
+{
+	os_unfair_lock_lock (&g_input_lock);
+	[g_typed_text appendString: @"\n"];
+	g_tap_frames [13] = 2;
+	os_unfair_lock_unlock (&g_input_lock);
+	[tf resignFirstResponder];
+	return NO;
+}
+@end
+
+static ForgeOverlayWindow *g_overlay_window = nil;
+
+static void
+ForgeAttachOverlay (NSString *gameDir, BOOL isGodot)
+{
+	ForgeStartHardwareInput ();
+	g_overlay_active = 1;
+	dispatch_async (dispatch_get_main_queue (), ^{
+		UIWindowScene *scene = nil;
+		for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+			if ([s isKindOfClass: UIWindowScene.class]) { scene = (UIWindowScene *) s; break; }
+		}
+		ForgeOverlayWindow *w = scene ? [[ForgeOverlayWindow alloc] initWithWindowScene: scene]
+		                              : [[ForgeOverlayWindow alloc] initWithFrame: UIScreen.mainScreen.bounds];
+		w.windowLevel = UIWindowLevelAlert - 1;
+		w.backgroundColor = UIColor.clearColor;
+		ForgeOverlayVC *ovc = [ForgeOverlayVC new];
+		ovc.gameDir = gameDir;
+		ovc.isGodot = isGodot;
+		w.rootViewController = ovc;
+		w.hidden = NO;
+		g_overlay_window = w;
+	});
+}
+
 // ------------------------------------------------------------------ app delegate
 @implementation ForgeHostDelegate {
 	ForgeLauncherVC *_vc;
@@ -3041,6 +4284,7 @@ static NSString *EngineLabel (NSString *ident)
 
 static UIInterfaceOrientationMask g_godot_mask = UIInterfaceOrientationMaskLandscape;
 static CGSize g_godot_aspect = CGSizeZero;
+static CGSize g_godot_native_aspect = CGSizeZero;
 
 static void
 ReadGodotViewportSize (const char *pckPath, int *outW, int *outH)
@@ -3124,7 +4368,7 @@ ReadGodotViewportSize (const char *pckPath, int *outW, int *outH)
 static void
 FitGodotView (UIViewController *rvc)
 {
-	if (!rvc || g_godot_aspect.width <= 0 || g_godot_aspect.height <= 0)
+	if (!rvc)
 		return;
 	UIWindow *win = rvc.view.window;
 	if (!win)
@@ -3133,6 +4377,11 @@ FitGodotView (UIViewController *rvc)
 	CGRect wb = win.bounds;
 	if (wb.size.width <= 0 || wb.size.height <= 0)
 		return;
+	if (g_godot_aspect.width <= 0 || g_godot_aspect.height <= 0) {
+		if (!CGRectEqualToRect (rvc.view.frame, wb))
+			rvc.view.frame = wb;
+		return;
+	}
 	CGFloat winAspect = wb.size.width / wb.size.height;
 	CGFloat gameAspect = g_godot_aspect.width / g_godot_aspect.height;
 	if (fabs (winAspect - gameAspect) < 0.15)
@@ -3185,6 +4434,20 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 	}
 }
 
+static void
+ForgeApplyGodotDisplay (NSString *orientation, NSString *screenFill)
+{
+	UIInterfaceOrientationMask mask = [orientation isEqualToString: @"portrait"] ? UIInterfaceOrientationMaskPortrait
+	                                : [orientation isEqualToString: @"auto"]     ? UIInterfaceOrientationMaskAllButUpsideDown
+	                                                                            : UIInterfaceOrientationMaskLandscape;
+	CGSize asp = CGSizeZero;
+	if ([screenFill isEqualToString: @"16:9"])
+		asp = [orientation isEqualToString: @"portrait"] ? CGSizeMake (9, 16) : CGSizeMake (16, 9);
+	else if (![screenFill isEqualToString: @"fill"] && ![screenFill isEqualToString: @"fullrect"])
+		asp = g_godot_native_aspect;
+	ForceGodotOrientation (g_godot_delegate, mask, (int) asp.width, (int) asp.height);
+}
+
 - (void)launch: (NSDictionary *)g engine: (ForgeEngine *)e from: (ForgeLauncherVC *)vc
 {
 	if (g_unity_running)
@@ -3216,6 +4479,7 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 		};
 		int gw = 0, gh = 0;
 		ReadGodotViewportSize (pck.fileSystemRepresentation, &gw, &gh);
+		g_godot_native_aspect = (gw > 0 && gh > 0) ? CGSizeMake ((CGFloat) gw, (CGFloat) gh) : CGSizeZero;
 		g_unity_running = YES;
 		g_force_mask = 0;
 		g_godot_delegate = g_godot_run (5, (char **) gargv_buf, _launchOptions);
@@ -3224,6 +4488,7 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 		                                 : [go isEqualToString: @"auto"]     ? UIInterfaceOrientationMaskAllButUpsideDown
 		                                                                    : UIInterfaceOrientationMaskLandscape;
 		ForceGodotOrientation (g_godot_delegate, gmask, gw, gh);
+		ForgeAttachOverlay (gameDir, YES);
 		_window.hidden = YES;
 		_window.rootViewController = nil;
 		_vc = nil;
@@ -3262,6 +4527,7 @@ ForceGodotOrientation (id<UIApplicationDelegate> del, UIInterfaceOrientationMask
 	g_unity_running = YES;
 	g_force_mask = 0;
 	[g_ufw runEmbeddedWithArgc: g_argc argv: g_argv appLaunchOpts: _launchOptions];
+	ForgeAttachOverlay (gameDir, NO);
 	// Unity has its own window now
 	_window.hidden = YES;
 	_window.rootViewController = nil;

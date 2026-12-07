@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
 using UnityEngine;
 
 namespace ForgeShim
@@ -76,17 +78,66 @@ namespace ForgeShim
 
         public static int Frame { get; private set; }
 
+        [DllImport("__Internal")] static extern int forge_overlay_active();
+        [DllImport("__Internal")] static extern void forge_input_poll(
+            byte[] keys512, float[] axes4, byte[] mouseBtns3, float[] mouseDelta2, float[] scroll2,
+            out int outFpsCap, out int outScreenFill, byte[] outTextBuf, int textBufLen, out int outQuit);
+        [DllImport("__Internal")] static extern int forge_poll_button_names(byte[] buf, int bufLen);
+
+        static readonly byte[] nativeKeys = new byte[512];
+        static readonly float[] nativeAxes = new float[4];
+        static readonly byte[] nativeMouseBtns = new byte[3];
+        static readonly float[] nativeMouseDelta = new float[2];
+        static readonly float[] nativeScroll = new float[2];
+        static readonly byte[] nativeTextBuf = new byte[256];
+        static readonly byte[] nativeBtnBuf = new byte[256];
+        static bool nativeMissing;
+        static int lastNativeFpsCap = -1;
+
+        public static bool NativeOverlayActive
+        {
+            get
+            {
+                if (nativeMissing) return false;
+                try { return forge_overlay_active() != 0; }
+                catch (Exception) { nativeMissing = true; return false; }
+            }
+        }
+
         /// Called once per frame by the touch layer before any game Update runs: commits the wanted
         /// state so Down/Up edges are stable for the whole frame (same semantics as UnityEngine.Input).
         public static void BeginFrame()
         {
             Frame++;
+            bool hasNative = false;
+            if (!nativeMissing)
+            {
+                try
+                {
+                    forge_input_poll(nativeKeys, nativeAxes, nativeMouseBtns, nativeMouseDelta, nativeScroll,
+                        out int fpsCap, out int _, nativeTextBuf, nativeTextBuf.Length, out int quit);
+                    hasNative = true;
+                    if (fpsCap != lastNativeFpsCap)
+                    {
+                        lastNativeFpsCap = fpsCap;
+                        Platform.UserFpsCap = fpsCap;
+                        Platform.ApplyFrameRate();
+                    }
+                    if (quit != 0)
+                    {
+                        try { Application.Quit(); } catch (Exception) { }
+                        Environment.Exit(0);
+                    }
+                }
+                catch (Exception) { nativeMissing = true; }
+            }
+
             for (int b = 0; b < 3; b++)
             {
                 mousePrev[b] = mouseCur[b];
                 bool tap = mouseTapFrames[b] > 0;
                 if (tap) mouseTapFrames[b]--;
-                mouseCur[b] = mouseWant[b] || tap;
+                mouseCur[b] = mouseWant[b] || tap || (hasNative && nativeMouseBtns[b] != 0);
             }
             anyVirtualKey = anyVirtualKeyDown = false;
             for (int i = 1; i < MaxKey; i++)
@@ -94,20 +145,37 @@ namespace ForgeShim
                 keyPrev[i] = keyCur[i];
                 bool tap = keyTapFrames[i] > 0;
                 if (tap) keyTapFrames[i]--;
-                keyCur[i] = keyWant[i] || tap;
+                keyCur[i] = keyWant[i] || tap || (hasNative && nativeKeys[i] != 0);
                 anyVirtualKey |= keyCur[i];
                 anyVirtualKeyDown |= keyCur[i] && !keyPrev[i];
             }
-            scrollThisFrame = VScroll;
+            scrollThisFrame = VScroll + (hasNative ? new Vector2(nativeScroll[0], nativeScroll[1]) : Vector2.zero);
             VScroll = Vector2.zero;
-            mouseDeltaThisFrame = VMouseDelta;
+            mouseDeltaThisFrame = VMouseDelta + (hasNative ? new Vector2(nativeMouseDelta[0], nativeMouseDelta[1]) : Vector2.zero);
             VMouseDelta = Vector2.zero;
-            inputStringThisFrame = VInputString;
+            string ntxt = "";
+            if (hasNative && nativeTextBuf[0] != 0)
+            {
+                int z = Array.IndexOf(nativeTextBuf, (byte)0);
+                ntxt = Encoding.UTF8.GetString(nativeTextBuf, 0, z < 0 ? nativeTextBuf.Length : z);
+            }
+            inputStringThisFrame = VInputString + ntxt;
             VInputString = "";
             var tmpBtn = btnPrev;
             btnPrev = btnCur;
             tmpBtn.Clear();
             foreach (var b in btnWant) tmpBtn.Add(b);
+            if (hasNative)
+            {
+                int bn = forge_poll_button_names(nativeBtnBuf, nativeBtnBuf.Length);
+                if (bn > 0)
+                {
+                    int z = Array.IndexOf(nativeBtnBuf, (byte)0);
+                    string s = Encoding.UTF8.GetString(nativeBtnBuf, 0, z < 0 ? nativeBtnBuf.Length : z);
+                    foreach (var part in s.Split(','))
+                        if (!string.IsNullOrEmpty(part)) tmpBtn.Add(part);
+                }
+            }
             btnCur = tmpBtn;
         }
 
@@ -177,12 +245,14 @@ namespace ForgeShim
                 case "Mouse Y": return mouseDeltaThisFrame.y * 0.1f;
                 case "Horizontal":
                 {
+                    if (Math.Abs(nativeAxes[0]) > 0.01f) return nativeAxes[0];
                     float v = (VKey((int)KeyCode.D) || VKey((int)KeyCode.RightArrow) ? 1f : 0f)
                             - (VKey((int)KeyCode.A) || VKey((int)KeyCode.LeftArrow) ? 1f : 0f);
                     return v != 0f ? v : SafeAxis(axis, raw);
                 }
                 case "Vertical":
                 {
+                    if (Math.Abs(nativeAxes[1]) > 0.01f) return nativeAxes[1];
                     float v = (VKey((int)KeyCode.W) || VKey((int)KeyCode.UpArrow) ? 1f : 0f)
                             - (VKey((int)KeyCode.S) || VKey((int)KeyCode.DownArrow) ? 1f : 0f);
                     return v != 0f ? v : SafeAxis(axis, raw);

@@ -262,7 +262,7 @@ public static class LauncherBuild
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lz");
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-lc++");
         proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-Wl,-dead_strip_dylibs");
-        foreach (var f in new[] { "UIKit", "Foundation", "CoreGraphics", "QuartzCore", "PhotosUI" })
+        foreach (var f in new[] { "UIKit", "Foundation", "CoreGraphics", "QuartzCore", "PhotosUI", "GameController" })
             proj.AddBuildProperty(app, "OTHER_LDFLAGS", "-Wl,-framework," + f);
         Log("launcher app: " + mainRel + " <- " + Path.GetFileName(appSrc));
 
@@ -279,6 +279,7 @@ public static class LauncherBuild
         plist.root.SetBoolean("UIFileSharingEnabled", true);
         plist.root.SetBoolean("LSSupportsOpeningDocumentsInPlace", true);
         plist.root.SetBoolean("CADisableMinimumFrameDurationOnPhone", true);
+        plist.root.SetBoolean("UIApplicationSupportsIndirectInputEvents", true);
         // the launcher rotates freely (Settings → Appearance); a game's orientation is set by its touch layer at boot
         foreach (var key in new[] { "UISupportedInterfaceOrientations", "UISupportedInterfaceOrientations~ipad" })
         {

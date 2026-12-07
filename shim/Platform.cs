@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 
@@ -83,7 +84,13 @@ namespace ForgeShim
         public static bool Visible = true;
         public static int Version;
 
-        public static void SetLockState(CursorLockMode value) { LockState = value; Version++; Cursor.lockState = value; }
+        [DllImport("__Internal")] static extern void forge_set_cursor_locked(int locked);
+
+        public static void SetLockState(CursorLockMode value)
+        {
+            LockState = value; Version++; Cursor.lockState = value;
+            try { forge_set_cursor_locked(value == CursorLockMode.Locked ? 1 : 0); } catch (Exception) { }
+        }
         public static void SetVisible(bool value) { Visible = value; Version++; Cursor.visible = value; }
         public static CursorLockMode GetLockState() => LockState;
         public static bool GetVisible() => Visible;

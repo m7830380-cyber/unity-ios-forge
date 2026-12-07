@@ -471,7 +471,8 @@ namespace ForgeTouch
             for (int b = 0; b < 3; b++) mouseHeld[b] = false;
             pressed.Clear();
             Vector2 look = Vector2.zero;
-            bool uiOpen = menuOpen || editing;
+            bool nativeUi = VInput.NativeOverlayActive;
+            bool uiOpen = !nativeUi && (menuOpen || editing);
             var list = Cur;
 
             CollectTouches();
@@ -481,19 +482,19 @@ namespace ForgeTouch
                 var gp = new Vector2(t.position.x, H - t.position.y);
                 if (t.phase == TouchPhase.Began)
                 {
-                    if (MenuButtonRect().Contains(gp)) guiToggledMenu = false;
+                    if (!nativeUi && MenuButtonRect().Contains(gp)) guiToggledMenu = false;
                     var f = new Finger { start = gp, last = gp, origin = gp, startTime = Time.unscaledTime };
-                    if (OnUi(gp))
+                    if (!nativeUi && OnUi(gp))
                     {
                         f.control = -2;    // IMGUI owns it
                         lastUiTouch = Time.unscaledTime;
                     }
-                    else if (menuOpen)
+                    else if (!nativeUi && menuOpen)
                     {
                         f.control = -2;
                         menuOpen = false;  // tap outside the menu closes it
                     }
-                    else if (editing)
+                    else if (!nativeUi && editing)
                     {
                         f.control = -2;
                         if (picker == 0 && !presetsOpen)
@@ -510,7 +511,7 @@ namespace ForgeTouch
                     }
                     else
                     {
-                        f.control = HitControl(gp, PlayMode);
+                        f.control = nativeUi ? -1 : HitControl(gp, PlayMode);
                         if (f.control < 0 && !PlayMode) f.pointer = true;
                         if (f.control >= 0)
                         {
@@ -614,7 +615,7 @@ namespace ForgeTouch
             }
             if (!uiOpen) TwoFingerGesture();
 
-            if (!editing)
+            if (!nativeUi && !editing)
             {
                 for (int i = 0; i < list.Count; i++)
                 {
@@ -891,6 +892,20 @@ namespace ForgeTouch
             float s = Ui;
             GUI.depth = -1000;
             var oldColor = GUI.color;
+            if (VInput.NativeOverlayActive)
+            {
+                if (Trackpad && !PlayMode)
+                {
+                    var mp = VInput.VMousePosition;
+                    float cs = 22 * s;
+                    var cr = new Rect(mp.x - cs / 2, H - mp.y - cs / 2, cs, cs);
+                    Draw(cr, texCircle, new Color(0, 0, 0, 0.35f));
+                    Draw(new Rect(cr.x + cs * 0.2f, cr.y + cs * 0.2f, cs * 0.6f, cs * 0.6f), texCircle, new Color(1, 1, 1, 0.95f));
+                    Draw(cr, texRing, accent);
+                }
+                GUI.color = oldColor;
+                return;
+            }
             var list = Cur;
 
             if (editing)
