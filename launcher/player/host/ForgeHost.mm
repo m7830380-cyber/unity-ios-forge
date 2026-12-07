@@ -3692,16 +3692,16 @@ forge_poll_button_names (char *buf, int bufLen)
 	self.view.backgroundColor = UIColor.clearColor;
 	_selectedIdx = -1;
 
-	__weak typeof(self) ws = self;
+	__weak ForgeOverlayVC *ws = self;
 	_controlsView = [[ForgeControlsView alloc] initWithFrame: self.view.bounds];
 	_controlsView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-	_controlsView.activeControlsBlock = ^{ return [ws activeControls]; };
-	_controlsView.isEditingBlock = ^{ return ws ? ws->_editing : NO; };
-	_controlsView.isHiddenBlock = ^{ return ws ? [ws->_layout [@"hidden"] boolValue] : NO; };
-	_controlsView.isMenuOpenBlock = ^{ return ws ? ws->_menuOpen : NO; };
-	_controlsView.opacityBlock = ^{ return ws ? (CGFloat) [ws->_layout [@"opacity"] doubleValue] : 0.5; };
-	_controlsView.selectedIndexBlock = ^{ return ws ? ws->_selectedIdx : -1; };
-	_controlsView.onSelectIndex = ^(NSInteger idx) { if (ws) ws->_selectedIdx = idx; };
+	_controlsView.activeControlsBlock = ^NSArray<NSMutableDictionary *> *{ return [ws activeControls]; };
+	_controlsView.isEditingBlock = ^BOOL{ ForgeOverlayVC *s = ws; return s ? s->_editing : NO; };
+	_controlsView.isHiddenBlock = ^BOOL{ ForgeOverlayVC *s = ws; return s ? [s->_layout [@"hidden"] boolValue] : NO; };
+	_controlsView.isMenuOpenBlock = ^BOOL{ ForgeOverlayVC *s = ws; return s ? s->_menuOpen : NO; };
+	_controlsView.opacityBlock = ^CGFloat{ ForgeOverlayVC *s = ws; return s ? (CGFloat) [s->_layout [@"opacity"] doubleValue] : 0.5; };
+	_controlsView.selectedIndexBlock = ^NSInteger{ ForgeOverlayVC *s = ws; return s ? s->_selectedIdx : -1; };
+	_controlsView.onSelectIndex = ^(NSInteger idx) { ForgeOverlayVC *s = ws; if (s) s->_selectedIdx = idx; };
 	_controlsView.onLayoutChanged = ^{};
 	[self.view addSubview: _controlsView];
 
