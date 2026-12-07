@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using ForgeShim;
 using UnityEngine;
 
@@ -21,6 +22,17 @@ namespace ForgeTouch
     public class TouchLayer : MonoBehaviour
     {
         public static TouchLayer Instance;
+        [DllImport("__Internal")] static extern int forge_overlay_active();
+        static bool nativeMissing;
+        static bool NativeOverlayActive
+        {
+            get
+            {
+                if (nativeMissing) return false;
+                try { return forge_overlay_active() != 0; }
+                catch (Exception) { nativeMissing = true; return false; }
+            }
+        }
         Layout layout;
         Layout editBackup;
         bool editing, menuOpen, keyboardOpen, presetsOpen;
@@ -471,7 +483,7 @@ namespace ForgeTouch
             for (int b = 0; b < 3; b++) mouseHeld[b] = false;
             pressed.Clear();
             Vector2 look = Vector2.zero;
-            bool nativeUi = VInput.NativeOverlayActive;
+            bool nativeUi = NativeOverlayActive;
             bool uiOpen = !nativeUi && (menuOpen || editing);
             var list = Cur;
 
@@ -892,7 +904,7 @@ namespace ForgeTouch
             float s = Ui;
             GUI.depth = -1000;
             var oldColor = GUI.color;
-            if (VInput.NativeOverlayActive)
+            if (NativeOverlayActive)
             {
                 if (Trackpad && !PlayMode)
                 {
