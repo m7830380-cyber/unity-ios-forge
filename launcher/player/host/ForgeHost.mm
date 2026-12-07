@@ -2993,43 +2993,41 @@ static BOOL g_hw_started = NO;
 static int
 ForgeGCKeyToUnityKey (GCKeyCode code)
 {
-	if (code >= GCKeyCodeKeyA && code <= GCKeyCodeKeyZ)
-		return 97 + (int) (code - GCKeyCodeKeyA);
-	if (code >= GCKeyCodeOne && code <= GCKeyCodeNine)
-		return 49 + (int) (code - GCKeyCodeOne);
-	if (code == GCKeyCodeZero) return 48;
-	if (code >= GCKeyCodeF1 && code <= GCKeyCodeF12)
-		return 282 + (int) (code - GCKeyCodeF1);
-	switch (code) {
-		case GCKeyCodeReturnOrEnter: return 13;
-		case GCKeyCodeEscape: return 27;
-		case GCKeyCodeDeleteOrBackspace: return 8;
-		case GCKeyCodeTab: return 9;
-		case GCKeyCodeSpacebar: return 32;
-		case GCKeyCodeMinus: return 45;
-		case GCKeyCodeEqualSign: return 61;
-		case GCKeyCodeOpenBracket: return 91;
-		case GCKeyCodeCloseBracket: return 93;
-		case GCKeyCodeBackslash: return 92;
-		case GCKeyCodeSemicolon: return 59;
-		case GCKeyCodeQuote: return 39;
-		case GCKeyCodeGraveAccentAndTilde: return 96;
-		case GCKeyCodeComma: return 44;
-		case GCKeyCodePeriod: return 46;
-		case GCKeyCodeSlash: return 47;
-		case GCKeyCodeCapsLock: return 301;
-		case GCKeyCodeUpArrow: return 273;
-		case GCKeyCodeDownArrow: return 274;
-		case GCKeyCodeRightArrow: return 275;
-		case GCKeyCodeLeftArrow: return 276;
-		case GCKeyCodeRightShift: return 303;
-		case GCKeyCodeLeftShift: return 304;
-		case GCKeyCodeRightControl: return 305;
-		case GCKeyCodeLeftControl: return 306;
-		case GCKeyCodeRightAlt: return 307;
-		case GCKeyCodeLeftAlt: return 308;
-		case GCKeyCodeLeftGUI: return 310;
-		case GCKeyCodeRightGUI: return 309;
+	long c = (long) code;
+	if (c >= 0x04 && c <= 0x1D) return 97 + (int) (c - 0x04);
+	if (c >= 0x1E && c <= 0x26) return 49 + (int) (c - 0x1E);
+	if (c == 0x27) return 48;
+	if (c >= 0x3A && c <= 0x45) return 282 + (int) (c - 0x3A);
+	switch (c) {
+		case 0x28: return 13;  // Return
+		case 0x29: return 27;  // Escape
+		case 0x2A: return 8;   // Backspace
+		case 0x2B: return 9;   // Tab
+		case 0x2C: return 32;  // Space
+		case 0x2D: return 45;  // Minus
+		case 0x2E: return 61;  // Equal
+		case 0x2F: return 91;  // [
+		case 0x30: return 93;  // ]
+		case 0x31: return 92;  // Backslash
+		case 0x33: return 59;  // ;
+		case 0x34: return 39;  // '
+		case 0x35: return 96;  // `
+		case 0x36: return 44;  // ,
+		case 0x37: return 46;  // .
+		case 0x38: return 47;  // /
+		case 0x39: return 301; // CapsLock
+		case 0x52: return 273; // Up
+		case 0x51: return 274; // Down
+		case 0x4F: return 275; // Right
+		case 0x50: return 276; // Left
+		case 0xE5: return 303; // RShift
+		case 0xE1: return 304; // LShift
+		case 0xE4: return 305; // RCtrl
+		case 0xE0: return 306; // LCtrl
+		case 0xE6: return 307; // RAlt
+		case 0xE2: return 308; // LAlt
+		case 0xE3: return 310; // LGUI
+		case 0xE7: return 309; // RGUI
 		default: return 0;
 	}
 }
